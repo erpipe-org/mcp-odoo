@@ -492,6 +492,10 @@ Writes are intentionally boring.
 
 Odoo access rules, record rules, and server-side constraints still decide the final result.
 
+For [draft vendor bills](docs/draft-vendor-bill-create.md), the same approval
+flow supports a single `account.move` create with new invoice lines and existing
+taxes even when Odoo reports invoice inputs as UI-readonly.
+
 Batch creates go through the same gates: pass `values_list` (one dict per
 record, max 100) to `preview_write`/`validate_write` — execution maps to a
 single atomic Odoo `create(vals_list)` call. Per-record differing `write`

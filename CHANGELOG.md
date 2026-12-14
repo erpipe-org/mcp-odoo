@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `validate_write` accepts UI-readonly invoice inputs when creating one draft
+  vendor bill. The exception checks live parent and line metadata, Odoo defaults,
+  purchase journal and company, and only allows new lines with existing tax IDs.
+
 ## [1.3.2] - 2026-08-19
 
 ### Changed
