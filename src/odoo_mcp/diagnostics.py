@@ -20,6 +20,7 @@ JSON2_POSITIONAL_ARG_MAP: dict[str, tuple[str, ...]] = {
     "create": ("vals_list",),
     "name_search": ("name", "domain", "operator", "limit"),
     "fields_get": ("allfields", "attributes"),
+    "default_get": ("fields",),
     "read_group": ("domain", "fields", "groupby", "offset", "limit", "orderby", "lazy"),
     "formatted_read_group": (
         "domain",

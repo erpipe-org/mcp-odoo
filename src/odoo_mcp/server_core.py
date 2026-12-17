@@ -294,6 +294,8 @@ def register_write_approval(
     app_context: AppContext,
     report: Dict[str, Any],
     resolved_binary_values: Optional[Dict[str, str]] = None,
+    *,
+    recheck_bill: bool = False,
 ) -> bool:
     """Persist validated write approvals inside the current server lifespan.
 
@@ -316,6 +318,8 @@ def register_write_approval(
         "validated_at": now,
         "expires_at": now + WRITE_APPROVAL_TTL_SECONDS,
     }
+    if recheck_bill:
+        record["recheck_bill"] = True
     if resolved_binary_values:
         record["resolved_binary_values"] = dict(resolved_binary_values)
     app_context.write_approvals[token] = record
