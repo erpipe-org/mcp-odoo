@@ -14,6 +14,7 @@ metadata. Replace the example IDs with records from the selected instance.
     "journal_id": 5,
     "partner_id": 11,
     "invoice_date": "2026-01-02",
+    "date": "2026-02-01",
     "invoice_line_ids": [
       [0, 0, {
         "name": "Service",
@@ -26,6 +27,10 @@ metadata. Replace the example IDs with records from the selected instance.
   }
 }
 ```
+
+`date` is the accounting date, independent of the document date (`invoice_date`)
+and due date (`invoice_date_due`). Supply it as `YYYY-MM-DD` when writable, or
+omit it to let Odoo determine the accounting date.
 
 Review the validation result, then pass its unchanged `approval` to
 `execute_approved_write` with `confirm=true` and server-side writes enabled.
@@ -43,7 +48,7 @@ validation when no exception is needed.
   `state`. The only other supported context key is `allowed_company_ids`
   with one company. Provide a vendor, an active purchase journal, and new lines.
   The journal must match any supplied company. Optional header inputs are
-  `company_id`, `currency_id`, `invoice_date`, `invoice_date_due`, `ref` and
+  `company_id`, `currency_id`, `date`, `invoice_date`, `invoice_date_due`, `ref` and
   `fiscal_position_id` (an ID or `false`).
 - Only `[0, 0, values]` creates are allowed. Line fields are limited to writable
   `name`, `account_id`, `product_id`, `product_uom_id`, `quantity`, `price_unit`,

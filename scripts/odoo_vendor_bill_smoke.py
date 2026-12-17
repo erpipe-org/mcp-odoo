@@ -5,7 +5,7 @@ import argparse
 import asyncio
 import socket
 import sys
-from datetime import date
+from datetime import date, timedelta
 from uuid import uuid4
 
 from mcp import ClientSession, StdioServerParameters
@@ -97,12 +97,14 @@ async def check_bill(target, transport, api_key=None):
         amount=20,
         company_id=company,
     )
+    today = date.today()
     values = {
         "move_type": "in_invoice",
         "partner_id": partner,
         "journal_id": journal,
         "company_id": company,
-        "invoice_date": date.today().isoformat(),
+        "date": (today - timedelta(days=1)).isoformat(),
+        "invoice_date": (today - timedelta(days=2)).isoformat(),
         "fiscal_position_id": False,
         "invoice_line_ids": [
             [
@@ -166,6 +168,8 @@ async def check_bill(target, transport, api_key=None):
         fields=[
             "move_type",
             "state",
+            "date",
+            "invoice_date",
             "partner_id",
             "journal_id",
             "invoice_line_ids",
@@ -176,6 +180,8 @@ async def check_bill(target, transport, api_key=None):
         ],
     )[0]
     assert bill["state"] == "draft" and bill["move_type"] == "in_invoice", bill
+    assert bill["date"] == values["date"], bill
+    assert bill["invoice_date"] == values["invoice_date"], bill
     assert bill["partner_id"][0] == partner and bill["journal_id"][0] == journal
     assert not bill["fiscal_position_id"] and len(bill["invoice_line_ids"]) == 1
     assert (bill["amount_untaxed"], bill["amount_tax"], bill["amount_total"]) == (
@@ -195,7 +201,7 @@ async def check_bill(target, transport, api_key=None):
         and not line["reconciled"]
     )
     print(
-        f"PASS {target.version} stdio/{transport}: one draft, tax and total verified",
+        f"PASS {target.version} stdio/{transport}: draft, both dates, tax and total verified",
         flush=True,
     )
 

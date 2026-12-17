@@ -38,6 +38,7 @@ def app():
                 "relation": "res.partner",
                 "readonly": True,
             },
+            "date": {"type": "date", "readonly": False},
             "invoice_date": {"type": "date", "readonly": True},
             "journal_id": {
                 "type": "many2one",
@@ -113,7 +114,12 @@ def app():
 
 
 @pytest.mark.parametrize("use_default", [False, True])
-def test_bill_approval_roundtrip(app, request_args, monkeypatch, use_default):
+@pytest.mark.parametrize("accounting_date", [None, "2026-02-01"])
+def test_bill_approval_roundtrip(
+    app, request_args, monkeypatch, use_default, accounting_date
+):
+    if accounting_date:
+        request_args["values"]["date"] = accounting_date
     if use_default:
         request_args["context"]["default_move_type"] = request_args["values"].pop(
             "move_type"
@@ -245,6 +251,14 @@ def test_exception_scope(app, request_args, change):
         request_args["values_list"] = [request_args.pop("values")]
     else:
         request_args.update(operation="write", record_ids=[21])
+    assert not server.validate_write(app.ctx, **request_args)["success"]
+    assert not app.approvals
+
+
+@pytest.mark.parametrize("change", [{"readonly": True}, {"type": "datetime"}])
+def test_accounting_date_requires_writable_date_metadata(app, request_args, change):
+    request_args["values"]["date"] = "2026-02-01"
+    app.fields["account.move"]["date"].update(change)
     assert not server.validate_write(app.ctx, **request_args)["success"]
     assert not app.approvals
 

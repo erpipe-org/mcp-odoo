@@ -495,6 +495,7 @@ Odoo access rules, record rules, and server-side constraints still decide the fi
 For [draft vendor bills](docs/draft-vendor-bill-create.md), the same approval
 flow supports a single `account.move` create with new invoice lines and existing
 taxes even when Odoo reports invoice inputs as UI-readonly.
+Pass `date` for the accounting date and `invoice_date` for the document date.
 
 Batch creates go through the same gates: pass `values_list` (one dict per
 record, max 100) to `preview_write`/`validate_write` — execution maps to a

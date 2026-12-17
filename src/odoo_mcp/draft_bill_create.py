@@ -10,6 +10,7 @@ _HEADER = {
     "partner_id": ("many2one", "res.partner"),
     "currency_id": ("many2one", "res.currency"),
     "fiscal_position_id": ("many2one", "account.fiscal.position"),
+    "date": ("date", None),
     "invoice_date": ("date", None),
     "invoice_date_due": ("date", None),
     "ref": ("char", None),

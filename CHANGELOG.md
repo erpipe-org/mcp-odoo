@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Draft vendor bill creation accepts a writable accounting `date` separately
+  from the document's `invoice_date`.
 - `validate_write` accepts UI-readonly invoice inputs when creating one draft
   vendor bill. The exception checks live parent and line metadata, Odoo defaults,
   purchase journal and company, and only allows new lines with existing tax IDs.
