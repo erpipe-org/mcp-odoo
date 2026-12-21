@@ -548,6 +548,9 @@ class OdooClient:
         "selection",
         "store",
         "searchable",
+        # Odoo <= 16: per-state overrides such as {"draft": [["readonly", False]]}.
+        # Odoo omits the key when a field has none, and 17+ dropped it, so asking is harmless.
+        "states",
     ]
 
     def get_model_fields(self, model_name: str) -> dict[str, Any]:

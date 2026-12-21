@@ -349,6 +349,96 @@ def test_validate_write_flags_readonly_field():
     assert "readonly_field" in codes
 
 
+# fields_get of account.move on Odoo 16 (xtenos), trimmed.
+_ODOO16_MOVE_FIELDS = {
+    "move_type": {"type": "selection", "readonly": True, "required": True},
+    "state": {"type": "selection", "readonly": True, "required": True},
+    "partner_id": {
+        "type": "many2one",
+        "readonly": True,
+        "states": {"draft": [["readonly", False]]},
+    },
+    "invoice_date": {
+        "type": "date",
+        "readonly": True,
+        "states": {"draft": [["readonly", False]]},
+    },
+    "invoice_line_ids": {
+        "type": "one2many",
+        "readonly": True,
+        "states": {"draft": [["readonly", False]]},
+    },
+}
+
+
+def test_validate_write_create_accepts_odoo16_draft_editable_and_create_only_fields():
+    report = agent_tools.validate_write_report(
+        model="account.move",
+        operation="create",
+        values={
+            "move_type": "out_invoice",
+            "partner_id": 3,
+            "invoice_date": "2026-12-21",
+            "invoice_line_ids": [[0, 0, {"name": "Test", "quantity": 1, "price_unit": 1}]],
+        },
+        record_ids=None,
+        fields_metadata=_ODOO16_MOVE_FIELDS,
+    )
+    assert report["success"] is True
+    assert report["approval"] is not None
+    issues = {issue["code"]: issue for issue in report["issues"]}
+    assert issues["readonly_field_on_create"]["severity"] == "warning"
+    assert "move_type" in issues["readonly_field_on_create"]["message"]
+    assert "readonly_field" not in issues
+    hinted = {hint["field"] for hint in report["field_hints"]}
+    assert {"partner_id", "invoice_line_ids"} <= hinted
+
+
+def test_validate_write_write_warns_on_state_dependent_readonly():
+    report = agent_tools.validate_write_report(
+        model="account.move",
+        operation="write",
+        values={"partner_id": 3},
+        record_ids=[7],
+        fields_metadata=_ODOO16_MOVE_FIELDS,
+    )
+    assert report["success"] is True
+    (issue,) = report["issues"]
+    assert issue["code"] == "readonly_unless_state"
+    assert issue["severity"] == "warning"
+    assert "draft" in issue["message"]
+
+
+def test_validate_write_write_still_blocks_plain_readonly():
+    report = agent_tools.validate_write_report(
+        model="account.move",
+        operation="write",
+        values={"state": "posted"},
+        record_ids=[7],
+        fields_metadata=_ODOO16_MOVE_FIELDS,
+    )
+    assert report["success"] is False
+    assert {issue["code"] for issue in report["issues"]} == {"readonly_field"}
+
+
+def test_validate_write_states_without_readonly_unlock_stays_error():
+    report = agent_tools.validate_write_report(
+        model="res.partner",
+        operation="write",
+        values={"ref": "X"},
+        record_ids=[7],
+        fields_metadata={
+            "ref": {
+                "type": "char",
+                "readonly": True,
+                "states": {"done": [["required", True]], "bad": "x"},
+            }
+        },
+    )
+    assert report["success"] is False
+    assert {issue["code"] for issue in report["issues"]} == {"readonly_field"}
+
+
 def test_validate_write_emits_many2one_and_relational_hints():
     report = agent_tools.validate_write_report(
         model="res.partner",
