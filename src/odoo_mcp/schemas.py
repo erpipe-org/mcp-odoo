@@ -96,7 +96,16 @@ class GetModelFieldsResponse(ToolResponse):
 
 
 class SearchRecordsResponse(ToolResponse):
-    count: Optional[int] = None
+    count: Optional[int] = Field(
+        default=None, description="Records in this page (at most the limit)."
+    )
+    total_count: Optional[int] = Field(
+        default=None,
+        description="All records matching the domain; null when it could not be counted.",
+    )
+    truncated: Optional[bool] = Field(
+        default=None, description="True when more matching records follow this page."
+    )
     result: Optional[List[Dict[str, Any]]] = Field(
         default=None, description="Matched records (field-ACL redacted)."
     )

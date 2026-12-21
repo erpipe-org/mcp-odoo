@@ -366,7 +366,7 @@ odoo-mcp --health
 | --- | --- |
 | `list_models` | List Odoo model technical names and labels. |
 | `get_model_fields` | Read field metadata for one model. |
-| `search_records` | Run bounded read-only `search_read`. Smart-field selection when caller omits `fields`. |
+| `search_records` | Run bounded read-only `search_read`. Smart-field selection when caller omits `fields`. `count` is the page length; `total_count` and `truncated` report all matches. |
 | `read_record` | Read one record by model and ID. Smart-field selection when caller omits `fields`. |
 | `aggregate_records` | Server-side groupby/aggregation via `formatted_read_group` (Odoo 19+) or `read_group` (16-18). |
 | `search_employee` | Search employees by name. |

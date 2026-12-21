@@ -1373,6 +1373,79 @@ def test_search_records_reports_rpc_failure_instead_of_empty_success():
     assert "xmlrpc unavailable" in result["error"]
 
 
+class _CountingClient:
+    """search_read returns ``page`` rows; search_count reports ``total`` (or raises)."""
+
+    def __init__(self, page, total):
+        self.page = page
+        self.total = total
+        self.count_calls = []
+
+    def search_read(self, model_name, domain, fields=None, **kwargs):
+        return [{"id": i} for i in range(self.page)]
+
+    def execute_method(self, model, method, *args, **kwargs):
+        assert method == "search_count"
+        self.count_calls.append((model, args))
+        if isinstance(self.total, Exception):
+            raise self.total
+        return self.total
+
+
+def test_search_records_full_page_reports_total_and_truncated():
+    server = importlib.import_module("odoo_mcp.server")
+    client = _CountingClient(page=100, total=1157)
+
+    result = server.search_records(
+        FakeCtx(client), "product.template", domain=[["sale_ok", "=", True]],
+        fields=["id"], limit=500,
+    )
+
+    assert result["success"] is True
+    assert result["count"] == 100  # clamped page length, unchanged meaning
+    assert result["total_count"] == 1157
+    assert result["truncated"] is True
+    assert client.count_calls == [("product.template", ([["sale_ok", "=", True]],))]
+
+
+def test_search_records_short_page_derives_total_without_count_call():
+    server = importlib.import_module("odoo_mcp.server")
+    client = _CountingClient(page=3, total=AssertionError("must not be called"))
+
+    result = server.search_records(
+        FakeCtx(client), "res.partner", fields=["id"], limit=10, offset=20
+    )
+
+    assert result["total_count"] == 23
+    assert result["truncated"] is False
+    assert client.count_calls == []
+
+
+def test_search_records_empty_page_past_offset_asks_odoo():
+    server = importlib.import_module("odoo_mcp.server")
+    client = _CountingClient(page=0, total=5)
+
+    result = server.search_records(
+        FakeCtx(client), "res.partner", fields=["id"], limit=10, offset=50
+    )
+
+    assert result["count"] == 0
+    assert result["total_count"] == 5
+    assert result["truncated"] is False
+
+
+def test_search_records_count_failure_keeps_the_read():
+    server = importlib.import_module("odoo_mcp.server")
+    client = _CountingClient(page=10, total=RuntimeError("count refused"))
+
+    result = server.search_records(FakeCtx(client), "res.partner", fields=["id"], limit=10)
+
+    assert result["success"] is True
+    assert result["count"] == 10
+    assert result["total_count"] is None
+    assert result["truncated"] is None
+
+
 def test_read_record_reports_rpc_failure_instead_of_not_found():
     server = importlib.import_module("odoo_mcp.server")
 

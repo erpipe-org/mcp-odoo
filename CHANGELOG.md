@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `search_records` returns `total_count` (all matching records) and
+  `truncated` (more records after this page). `count` is still the page
+  length. A short page gives the total without another call; otherwise
+  `search_count` runs on the same domain, and a failure leaves both `null`
+  (#80).
+
 ## [1.3.2] - 2026-08-19
 
 ### Changed
