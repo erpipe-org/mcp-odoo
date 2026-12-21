@@ -482,7 +482,7 @@ One question across many configured instances, merged and attributed. See the [p
 Writes are intentionally boring.
 
 1. `preview_write` creates a canonical, non-executing payload.
-2. `validate_write` checks model metadata, required fields, readonly fields, relation hints, record IDs, and payload shape.
+2. `validate_write` checks model metadata, required fields, readonly fields (honouring Odoo 16 per-state overrides, so draft-only inputs such as invoice partner, date and lines pass on create), relation hints, record IDs, and payload shape.
 3. `execute_approved_write` runs only when all gates pass:
    - the approval came from `validate_write` in the same server process,
    - validation used trusted, non-empty live Odoo `fields_get` metadata,

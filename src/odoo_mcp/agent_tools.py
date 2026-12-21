@@ -276,11 +276,76 @@ def verify_write_approval(approval: dict[str, Any]) -> tuple[bool, str]:
     return token == expected, expected
 
 
+def _states_unlocking_readonly(meta: dict[str, Any]) -> list[str]:
+    """States in which an Odoo <= 16 ``states`` override makes a readonly field editable."""
+    states = meta.get("states")
+    if not isinstance(states, dict):
+        return []
+    unlocked: list[str] = []
+    for state, modifiers in states.items():
+        if not isinstance(modifiers, (list, tuple)):
+            continue
+        for modifier in modifiers:
+            if (
+                isinstance(modifier, (list, tuple))
+                and len(modifier) == 2
+                and modifier[0] == "readonly"
+                and not modifier[1]
+            ):
+                unlocked.append(str(state))
+                break
+    return unlocked
+
+
+def _readonly_issue(
+    field_name: str,
+    meta: dict[str, Any],
+    *,
+    operation: str,
+    prefix: str,
+) -> dict[str, str] | None:
+    """Classify a readonly field for this operation; None when it is writable.
+
+    ``readonly`` in fields_get is the field's static flag. In Odoo <= 16 a
+    ``states`` override (e.g. editable in draft) and, on create, a stored
+    readonly field (e.g. account.move.move_type) are still accepted by the ORM,
+    so those are warnings rather than errors. Readonly fields on write stay
+    errors unless a state unlocks them.
+    """
+    unlocked = _states_unlocking_readonly(meta)
+    if unlocked:
+        if operation == "create":
+            return None
+        return {
+            "code": "readonly_unless_state",
+            "severity": "warning",
+            "message": (
+                f"{prefix}{field_name!r} is readonly except in state(s) "
+                f"{', '.join(unlocked)}; Odoo may refuse the change in other states."
+            ),
+        }
+    if operation == "create":
+        return {
+            "code": "readonly_field_on_create",
+            "severity": "warning",
+            "message": (
+                f"{prefix}{field_name!r} is readonly in fields_get metadata; Odoo "
+                "sets it on create but it cannot be changed afterwards."
+            ),
+        }
+    return {
+        "code": "readonly_field",
+        "severity": "error",
+        "message": f"{prefix}{field_name!r} is readonly in fields_get metadata.",
+    }
+
+
 def _metadata_issues_for_values(
     values: dict[str, Any],
     fields_metadata: dict[str, Any],
     *,
     label: str = "",
+    operation: str = "write",
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """Check one values dict against fields_get metadata."""
     issues: list[dict[str, str]] = []
@@ -300,17 +365,16 @@ def _metadata_issues_for_values(
             )
             continue
         field_type = str(meta.get("type", ""))
-        if meta.get("readonly"):
-            issues.append(
-                {
-                    "code": "readonly_field",
-                    "severity": "error",
-                    "message": (
-                        f"{prefix}{field_name!r} is readonly in fields_get metadata."
-                    ),
-                }
-            )
-        elif field_type == "many2one":
+        readonly_issue = (
+            _readonly_issue(field_name, meta, operation=operation, prefix=prefix)
+            if meta.get("readonly")
+            else None
+        )
+        if readonly_issue is not None:
+            issues.append(readonly_issue)
+            if readonly_issue["severity"] == "error":
+                continue
+        if field_type == "many2one":
             hints.append(
                 {
                     "field": field_name,
@@ -358,13 +422,16 @@ def validate_write_report(
                 if not isinstance(entry, dict):
                     continue  # preview already flagged the entry shape
                 entry_issues, entry_hints = _metadata_issues_for_values(
-                    entry, fields_metadata, label=f"values_list[{index}]"
+                    entry,
+                    fields_metadata,
+                    label=f"values_list[{index}]",
+                    operation=operation,
                 )
                 issues.extend(entry_issues)
                 field_hints.extend(entry_hints)
         else:
             value_issues, value_hints = _metadata_issues_for_values(
-                normalized_values, fields_metadata
+                normalized_values, fields_metadata, operation=operation
             )
             issues.extend(value_issues)
             field_hints.extend(value_hints)
