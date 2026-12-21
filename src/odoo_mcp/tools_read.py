@@ -382,10 +382,35 @@ def get_model_fields(
         return {"success": False, "error": str(e)}
 
 
+def _search_total_count(
+    odoo: Any,
+    model: str,
+    domain: List[Any],
+    offset: int,
+    limit: int,
+    page_length: int,
+) -> Optional[int]:
+    """Total matches for a search_records page, or None when it cannot be known.
+
+    A short, non-empty page (or a short first page) already ends the result set,
+    so the total follows without another call. Otherwise search_count runs on the
+    same domain; if it fails the read still succeeds, without a total.
+    """
+    if page_length < limit and (page_length > 0 or offset == 0):
+        return offset + page_length
+    try:
+        total = odoo.execute_method(model, "search_count", domain)
+    except Exception:
+        return None
+    return total if isinstance(total, int) and not isinstance(total, bool) else None
+
+
 @mcp.tool(
     description=(
         "Search Odoo records with read-only search_read; optional free-text "
-        "`query` matches across name/ref/email-like fields"
+        "`query` matches across name/ref/email-like fields. `count` is the "
+        "page length; `total_count` is the number of matching records and "
+        "`truncated` says whether more remain after this page"
     ),
     annotations=READ_ONLY_TOOL,
     structured_output=True,
@@ -446,12 +471,19 @@ def search_records(
             limit=limit,
             order=order,
         )
+        total_count = _search_total_count(
+            odoo, model, normalized_domain, offset, limit, len(records)
+        )
         records, redacted_fields = get_field_policy().redact_records(
             instance_name, model, records
         )
         report = {
             "success": True,
             "count": len(records),
+            "total_count": total_count,
+            "truncated": (
+                total_count > offset + len(records) if total_count is not None else None
+            ),
             "result": records,
             "smart_fields_applied": fields is None,
             "fields_used": resolved_fields,
