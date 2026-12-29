@@ -368,11 +368,14 @@ def normalize_domain_input(domain: Any) -> List[Any]:
 
 # Advisory only: a false positive costs a superfluous warning, never data.
 # Requires a real tag terminator after the name so prose like
-# "<a.schmidt@example.com>" or "<pre-check 2026>" does not match.
+# "<a.schmidt@example.com>" or "<pre-check 2026>" does not match. A slash
+# counts as one only before an attribute ("<svg/onload=...>"), not in "<i/o>".
+# Attributes stop at the next "<", which keeps the search linear on long bodies.
 _HTML_TAG_RE = re.compile(
     r"</?(?:p|br|b|strong|i|em|u|ul|ol|li|a|div|span|h[1-6]|table|thead|tbody"
-    r"|tr|td|th|blockquote|code|pre|hr|img|dl|dt|dd|section|figure)"
-    r"(?:\s[^>]*)?/?>",
+    r"|tr|td|th|blockquote|code|pre|hr|img|dl|dt|dd|section|figure"
+    r"|script|svg|font|center|small)"
+    r"(?:\s[^<>]*|/[^<>=]*=[^<>]*)?/?>",
     re.IGNORECASE,
 )
 

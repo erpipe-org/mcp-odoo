@@ -33,8 +33,8 @@ from .diagnostics import (
 from .tool_helpers import (
     looks_like_html,
     max_attachment_upload_bytes,
-    odoo_major_version,
     normalize_domain_input,
+    odoo_major_version,
     truthy_env,
     validate_method_name,
     validate_model_name,
@@ -532,15 +532,71 @@ def _execute_approved_write_gated(
 _BODY_IS_HTML_MIN_MAJOR = 17
 
 
-def _supports_body_is_html(odoo: Any) -> bool:
-    """True when this Odoo accepts ``message_post(body_is_html=...)``.
+def _api_user_is_internal(odoo: Any) -> Optional[bool]:
+    """Whether the API user is internal, or None when that cannot be read.
 
-    Version detection is best-effort; an unknown version is treated as
-    supported because every Odoo from 17 on has the parameter and passing it
-    to an older one raises loudly rather than corrupting anything.
+    ``message_post`` honours ``body_is_html`` only for ``base.group_user``
+    members; ``res.users.share`` is the stored inverse of that membership.
     """
-    major = odoo_major_version(odoo)
-    return major is None or major >= _BODY_IS_HTML_MIN_MAJOR
+    try:
+        uid = getattr(odoo, "uid", None)
+        if uid is None:  # JSON-2 authenticates by key and never learns the uid
+            uid = odoo.execute_method("res.users", "context_get")["uid"]
+        rows = odoo.execute_method("res.users", "read", [uid], fields=["share"])
+        return not rows[0]["share"]
+    except Exception:
+        return None
+
+
+def _resolve_body_is_html(
+    odoo: Any, *, body: str, body_is_html: bool
+) -> tuple[bool, List[str]]:
+    """Return whether to send ``body_is_html``, plus warnings for the caller.
+
+    Best-effort, so a failed probe never blocks the post. An unknown version
+    gets the flag: 17+ needs it, and 16 does not reject it either but passes
+    it on to ``_notify_thread(**kwargs)``, where nothing reads it.
+    """
+    if not body_is_html and not looks_like_html(body):
+        return False, []
+    try:
+        major = odoo_major_version(odoo)
+    except Exception:
+        major = None
+    supported = major is None or major >= _BODY_IS_HTML_MIN_MAJOR
+
+    if not body_is_html:
+        if supported:
+            return False, [
+                "Body looks like HTML but body_is_html is not set. Odoo 17+ "
+                "escapes it, so the tags show as text. Pass body_is_html=true "
+                "to post it as markup."
+            ]
+        return False, [
+            f"Body looks like HTML but body_is_html is not set. Odoo {major} does "
+            "not escape message bodies, so it is rendered as markup anyway."
+        ]
+
+    if not supported:
+        return False, [
+            f"body_is_html is not applied: Odoo {major} has no such parameter. It "
+            "does not escape message bodies, so the body is rendered as markup "
+            "anyway."
+        ]
+    internal = _api_user_is_internal(odoo)
+    if internal is None:
+        return True, [
+            "Odoo 17+ applies body_is_html only to internal users, and it could "
+            "not be checked whether this API user is one. If not, the body is "
+            "escaped and the tags show as text."
+        ]
+    if not internal:
+        return True, [
+            "body_is_html is not applied: Odoo 17+ honours it only for internal "
+            "users and this API user is not one, so the body is escaped and the "
+            "tags show as text."
+        ]
+    return True, []
 
 
 def _build_chatter_payload(
@@ -595,7 +651,17 @@ def chatter_post(
     approval: Optional[Dict[str, Any]] = None,
     confirm: bool = False,
     instance: Optional[str] = None,
-    body_is_html: bool = False,
+    body_is_html: Annotated[
+        bool,
+        Field(
+            description=(
+                "Set true when body is HTML, so that Odoo renders it instead of "
+                "showing the tags as text. The default posts body as plain text. "
+                "Odoo 17+ honours it only for internal API users; Odoo 16 has no "
+                "such option and always renders HTML."
+            )
+        ),
+    ] = False,
 ) -> Dict[str, Any]:
     """Post a message on the chatter of a mail.thread-derived record.
 
@@ -608,15 +674,15 @@ def chatter_post(
 
     Allowed ``message_type`` values: ``comment`` (default), ``notification``.
 
-    ``body_is_html``: a body sent over RPC is escaped by Odoo unless this is
+    ``body_is_html``: Odoo 17+ escapes a body sent over RPC unless this is
     set, so markup would otherwise arrive as visible tags. It is forwarded to
-    ``message_post`` on Odoo 17+ (which added the parameter for exactly this
-    case) and omitted on 16, which stores bodies verbatim anyway. Left off,
-    the body is treated as plain text — unchanged behaviour — and a warning
-    points this out when the body looks like markup. Deliberately not
-    auto-detected: prose such as ``send to <a.schmidt@example.com>`` is
-    indistinguishable from markup, and guessing wrong silently drops the text
-    when Odoo renders the field.
+    ``message_post`` on 17+ (which added the parameter for exactly this case)
+    and omitted on 16, which stores bodies verbatim anyway. Left off, the body
+    is sent as plain text — unchanged behaviour. ``warnings`` says so when the
+    body looks like markup without the flag, or when the flag is set but Odoo
+    does not apply it. Deliberately not auto-detected: prose such as ``send to
+    <a.schmidt@example.com>`` is indistinguishable from markup, and guessing
+    wrong silently drops the text when Odoo renders the field.
     """
     try:
         instance_name, odoo = _resolve_odoo(ctx, instance)
@@ -629,7 +695,6 @@ def chatter_post(
         if message_type not in {"comment", "notification"}:
             raise ValueError("message_type must be 'comment' or 'notification'.")
 
-        send_html_flag = body_is_html and _supports_body_is_html(odoo)
         canonical = _build_chatter_payload(
             model=model,
             record_id=record_id,
@@ -639,18 +704,18 @@ def chatter_post(
             partner_ids=partner_ids,
             attachment_ids=attachment_ids,
             instance=instance_name,
-            body_is_html=send_html_flag,
-        )
-        markup_hint = (
-            [
-                "Body looks like HTML but body_is_html is not set, so Odoo will "
-                "escape it and the tags will show as text. Pass "
-                "body_is_html=true to post it as markup."
-            ]
-            if not body_is_html and looks_like_html(body_text)
-            else []
+            body_is_html=body_is_html,
         )
         token = build_approval_token(canonical)
+
+        # The approval binds the flag as requested; only the call depends on the
+        # detected version, so a flaky version probe cannot invalidate a token.
+        send_html_flag, html_warnings = _resolve_body_is_html(
+            odoo, body=body_text, body_is_html=body_is_html
+        )
+        call_kwargs = dict(canonical["kwargs"])
+        if not send_html_flag:
+            call_kwargs.pop("body_is_html", None)
 
         direct_mode = chatter_direct_enabled()
         if direct_mode:
@@ -658,7 +723,7 @@ def chatter_post(
                 model,
                 "message_post",
                 [record_id],
-                **canonical["kwargs"],
+                **call_kwargs,
             )
             record_write_event(
                 "chatter_post",
@@ -677,8 +742,8 @@ def chatter_post(
                 "approval_required": False,
                 "result": result,
             }
-            if markup_hint:
-                direct["warnings"] = markup_hint
+            if html_warnings:
+                direct["warnings"] = html_warnings
             return direct
 
         if approval is None:
@@ -692,7 +757,7 @@ def chatter_post(
                     "Preview only. Re-call chatter_post with the returned approval "
                     "and confirm=true to actually post."
                 ]
-                + markup_hint,
+                + html_warnings,
             }
 
         provided_token = str(approval.get("token", ""))
@@ -709,7 +774,7 @@ def chatter_post(
             model,
             "message_post",
             [record_id],
-            **canonical["kwargs"],
+            **call_kwargs,
         )
         record_write_event(
             "chatter_post",
@@ -728,8 +793,8 @@ def chatter_post(
             "approval_required": True,
             "result": result,
         }
-        if markup_hint:
-            executed["warnings"] = markup_hint
+        if html_warnings:
+            executed["warnings"] = html_warnings
         return executed
     except Exception as e:
         return {"success": False, "error": str(e)}

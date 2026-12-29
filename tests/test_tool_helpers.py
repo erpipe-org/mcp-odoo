@@ -562,6 +562,11 @@ class TestLooksLikeHtml:
             "<ul><li>one</li></ul>",
             "<TABLE><TR><TD>x</TD></TR></TABLE>",
             "<section>x</section>",
+            "<script>alert(1)</script>",
+            "<svg/onload=alert(1)>",
+            '<font color="red">x</font>',
+            "<center>x</center>",
+            "<small>x</small>",
         ):
             assert tool_helpers.looks_like_html(body) is True, body
 
@@ -575,6 +580,7 @@ class TestLooksLikeHtml:
             "Please forward to <a.schmidt@example.com>",
             "<pre-check 2026> is still open",
             "amount < 100 EUR & rest > 0",
+            "the <I/O> error is back",
             "",
         ):
             assert tool_helpers.looks_like_html(body) is False, body
@@ -590,6 +596,10 @@ class TestLooksLikeHtml:
         ``test_chatter_post_plain_body_is_unchanged``.
         """
         assert tool_helpers.looks_like_html("if a<b and b>c") is True
+
+    def test_unclosed_tags_stay_linear(self):
+        """A long body of unclosed tags must not stall the post."""
+        assert tool_helpers.looks_like_html("<p " * 20_000) is False
 
     def test_handles_none_body(self):
         """A missing body is not markup."""
