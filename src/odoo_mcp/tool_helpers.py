@@ -364,3 +364,28 @@ def normalize_domain_input(domain: Any) -> List[Any]:
             "or a 3-item [field, operator, value] condition"
         )
     return valid_conditions
+
+
+# Advisory only: a false positive costs a superfluous warning, never data.
+# Requires a real tag terminator after the name so prose like
+# "<a.schmidt@example.com>" or "<pre-check 2026>" does not match. A slash
+# counts as one only before an attribute ("<svg/onload=...>"), not in "<i/o>".
+# Attributes stop at the next "<", which keeps the search linear on long bodies.
+_HTML_TAG_RE = re.compile(
+    r"</?(?:p|br|b|strong|i|em|u|ul|ol|li|a|div|span|h[1-6]|table|thead|tbody"
+    r"|tr|td|th|blockquote|code|pre|hr|img|dl|dt|dd|section|figure"
+    r"|script|svg|font|center|small)"
+    r"(?:\s[^<>]*|/[^<>=]*=[^<>]*)?/?>",
+    re.IGNORECASE,
+)
+
+
+def looks_like_html(text: str) -> bool:
+    """True when ``text`` carries markup a chatter body would realistically use.
+
+    Used only to warn a caller who passed markup without ``body_is_html``;
+    nothing is transformed on the strength of this answer, because prose and
+    markup are not reliably distinguishable (``if a<b and b>c`` reads exactly
+    like a tag with attributes).
+    """
+    return bool(_HTML_TAG_RE.search(text or ""))

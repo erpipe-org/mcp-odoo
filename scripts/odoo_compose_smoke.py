@@ -1153,7 +1153,7 @@ async def mcp_stdio_smoke(
                     f"aggregate_records picked wrong method (expected {expected_method}): {aggregate}"
                 )
 
-            chatter_body = "Smoke chatter execute round-trip"
+            chatter_body = "<p>Smoke chatter <b>execute</b> round-trip</p>"
             chatter_preview = decode_tool_json(
                 await session.call_tool(
                     "chatter_post",
@@ -1161,6 +1161,7 @@ async def mcp_stdio_smoke(
                         "model": "res.partner",
                         "record_id": 1,
                         "body": chatter_body,
+                        "body_is_html": True,
                     },
                 ),
                 "chatter_post",
@@ -1183,6 +1184,7 @@ async def mcp_stdio_smoke(
                         "model": "res.partner",
                         "record_id": 1,
                         "body": chatter_body,
+                        "body_is_html": True,
                         "approval": chatter_preview["approval"],
                         "confirm": True,
                     },
@@ -1216,6 +1218,14 @@ async def mcp_stdio_smoke(
             if chatter_persisted.get("count", 0) < 1:
                 raise AssertionError(
                     f"chatter_post execute did not persist a mail.message: {chatter_persisted}"
+                )
+            # Real markup on every version: 17+ needs the flag, 16 has none.
+            if not all(
+                "<b>execute</b>" in str(message.get("body"))
+                for message in chatter_persisted.get("result", [])
+            ):
+                raise AssertionError(
+                    f"chatter_post did not store the body as HTML: {chatter_persisted}"
                 )
 
             return {

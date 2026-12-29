@@ -4,6 +4,7 @@ import json
 import xmlrpc.client
 from pathlib import Path
 
+import pytest
 from mcp import Client
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ElicitResult, TextContent
@@ -2172,6 +2173,11 @@ def test_new_tools_expose_output_schema_and_annotations():
     assert chatter["annotations"]["readOnlyHint"] is False
     assert chatter["annotations"]["destructiveHint"] is True
     assert chatter["outputSchema"]["type"] == "object"
+    # Clients see the parameter description, never the docstring.
+    html_flag = chatter["inputSchema"]["properties"]["body_is_html"]
+    assert html_flag["default"] is False
+    assert "HTML" in html_flag["description"]
+    assert "internal" in html_flag["description"]
 
 
 def test_search_records_and_read_record_response_carry_new_keys():
@@ -4471,3 +4477,274 @@ def test_legacy_names_remain_importable_from_server():
     ]
     missing = [name for name in legacy_names if not hasattr(server, name)]
     assert missing == []
+
+
+class _VersionedChatterClient(_ChatterClient):
+    """Chatter client that also answers the version and API-user probes.
+
+    ``major=None`` makes the version unknown, ``share=None`` the API user.
+    Probes are kept out of ``calls`` so that it lists only posts.
+    """
+
+    def __init__(self, major=17, post_result=4242, share=False, uid=2):
+        super().__init__(post_result=post_result)
+        self.major = major
+        self.share = share
+        self.uid = uid
+
+    def get_server_version(self):
+        if self.major is None:
+            return {"error": "unavailable"}
+        return {"server_version_info": [self.major, 0, 0, "final", 0, ""]}
+
+    def execute_method(self, model, method, *args, **kwargs):
+        if model == "ir.module.module":
+            return []
+        if (model, method) == ("res.users", "context_get"):
+            return {"uid": 9}
+        if (model, method) == ("res.users", "read"):
+            if self.share is None:
+                raise RuntimeError("access denied")
+            assert args == ([self.uid or 9],)
+            assert kwargs == {"fields": ["share"]}
+            return [{"id": self.uid or 9, "share": self.share}]
+        return super().execute_method(model, method, *args, **kwargs)
+
+
+def test_chatter_post_forwards_body_is_html_on_odoo_17(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.setenv("MCP_CHATTER_DIRECT", "1")
+    client = _VersionedChatterClient(major=17)
+
+    result = server.chatter_post(
+        FakeCtx(client),
+        model="res.partner",
+        record_id=7,
+        body="<p>Hello <b>world</b></p>",
+        body_is_html=True,
+    )
+
+    assert result["success"] is True
+    assert client.calls[0][3]["body_is_html"] is True
+    assert client.calls[0][3]["body"] == "<p>Hello <b>world</b></p>"
+    # Explicit flag means no second-guessing the caller.
+    assert "warnings" not in result
+
+
+def test_chatter_post_omits_body_is_html_on_odoo_16(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.setenv("MCP_CHATTER_DIRECT", "1")
+    client = _VersionedChatterClient(major=16)
+
+    result = server.chatter_post(
+        FakeCtx(client),
+        model="res.partner",
+        record_id=7,
+        body="<p>Hello</p>",
+        body_is_html=True,
+    )
+
+    assert result["success"] is True
+    # 16 has no such parameter and stores bodies verbatim anyway.
+    assert "body_is_html" not in client.calls[0][3]
+    assert len(result["warnings"]) == 1
+    assert "not applied: Odoo 16" in result["warnings"][0]
+
+
+@pytest.mark.parametrize("uid", [7, None], ids=["xmlrpc", "json2"])
+def test_chatter_post_warns_when_the_api_user_is_not_internal(monkeypatch, uid):
+    """Odoo 17+ silently escapes the body of a portal user despite the flag."""
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.setenv("MCP_CHATTER_DIRECT", "1")
+    client = _VersionedChatterClient(major=18, share=True, uid=uid)
+
+    result = server.chatter_post(
+        FakeCtx(client),
+        model="res.partner",
+        record_id=7,
+        body="<p>Hello</p>",
+        body_is_html=True,
+    )
+
+    assert result["success"] is True
+    assert client.calls[0][3]["body_is_html"] is True
+    assert len(result["warnings"]) == 1
+    assert "not applied" in result["warnings"][0]
+    assert "internal users" in result["warnings"][0]
+
+
+def test_chatter_post_says_when_the_api_user_cannot_be_checked(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.setenv("MCP_CHATTER_DIRECT", "1")
+    client = _VersionedChatterClient(major=17, share=None)
+
+    result = server.chatter_post(
+        FakeCtx(client),
+        model="res.partner",
+        record_id=7,
+        body="<p>Hello</p>",
+        body_is_html=True,
+    )
+
+    # A failed probe neither blocks the post nor claims a definite outcome.
+    assert result["success"] is True
+    assert client.calls[0][3]["body_is_html"] is True
+    assert len(result["warnings"]) == 1
+    assert "could not be checked" in result["warnings"][0]
+    assert "not applied" not in result["warnings"][0]
+
+
+def test_chatter_post_plain_body_is_unchanged(monkeypatch):
+    """Regression guard: the default path must not gain any new kwarg."""
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.setenv("MCP_CHATTER_DIRECT", "1")
+    client = _ChatterClient()
+
+    result = server.chatter_post(
+        FakeCtx(client),
+        model="res.partner",
+        record_id=7,
+        body="Please forward to <a.schmidt@example.com>",
+    )
+
+    assert result["success"] is True
+    assert set(client.calls[0][3]) == {"body", "message_type"}
+    assert client.calls[0][3]["body"] == "Please forward to <a.schmidt@example.com>"
+    # Prose containing angle brackets must not be mistaken for markup.
+    assert "warnings" not in result
+
+
+def test_chatter_post_warns_when_markup_lacks_the_flag(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.setenv("MCP_CHATTER_DIRECT", "1")
+    client = _ChatterClient()
+
+    result = server.chatter_post(
+        FakeCtx(client),
+        model="res.partner",
+        record_id=7,
+        body="<p>Hello</p>",
+    )
+
+    assert result["success"] is True
+    assert any("body_is_html" in w for w in result["warnings"])
+    # Advisory only: the body is posted exactly as given.
+    assert client.calls[0][3]["body"] == "<p>Hello</p>"
+    assert "body_is_html" not in client.calls[0][3]
+
+
+@pytest.mark.parametrize(
+    ("major", "expected"),
+    [
+        (16, "Odoo 16 does not escape"),
+        (17, "Odoo 17+ escapes it"),
+        (None, "Odoo 17+ escapes it"),
+    ],
+)
+def test_chatter_post_markup_hint_matches_the_version(monkeypatch, major, expected):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.setenv("MCP_CHATTER_DIRECT", "1")
+
+    result = server.chatter_post(
+        FakeCtx(_VersionedChatterClient(major=major)),
+        model="res.partner",
+        record_id=7,
+        body="<p>Hello</p>",
+    )
+
+    assert len(result["warnings"]) == 1
+    assert expected in result["warnings"][0]
+
+
+def test_chatter_post_preview_warns_before_posting_markup(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.delenv("MCP_CHATTER_DIRECT", raising=False)
+    client = _ChatterClient()
+
+    preview = server.chatter_post(
+        FakeCtx(client),
+        model="res.partner",
+        record_id=7,
+        body="<ul><li>one</li></ul>",
+    )
+
+    assert preview["mode"] == "preview"
+    assert any("body_is_html" in w for w in preview["warnings"])
+    assert client.calls == []
+
+
+def test_chatter_post_token_covers_the_html_flag(monkeypatch):
+    """A preview approved as plain text must not execute as markup."""
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.delenv("MCP_CHATTER_DIRECT", raising=False)
+    client = _VersionedChatterClient(major=17)
+    ctx = FakeCtx(client)
+
+    preview = server.chatter_post(
+        ctx, model="res.partner", record_id=7, body="<p>Hi</p>"
+    )
+    smuggled = server.chatter_post(
+        ctx,
+        model="res.partner",
+        record_id=7,
+        body="<p>Hi</p>",
+        body_is_html=True,
+        approval=preview["approval"],
+        confirm=True,
+    )
+
+    assert smuggled["success"] is False
+    assert "token does not match" in smuggled["error"]
+    assert client.calls == []
+
+
+@pytest.mark.parametrize(("at_preview", "at_execute"), [(16, None), (None, 16)])
+def test_chatter_post_token_survives_a_flaky_version_probe(
+    monkeypatch, at_preview, at_execute
+):
+    """The token binds the requested flag, not the version-dependent call."""
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.delenv("MCP_CHATTER_DIRECT", raising=False)
+    client = _VersionedChatterClient(major=at_preview)
+    ctx = FakeCtx(client)
+
+    preview = server.chatter_post(
+        ctx, model="res.partner", record_id=7, body="<p>Hi</p>", body_is_html=True
+    )
+    client.major = at_execute
+    approved = server.chatter_post(
+        ctx,
+        model="res.partner",
+        record_id=7,
+        body="<p>Hi</p>",
+        body_is_html=True,
+        approval=preview["approval"],
+        confirm=True,
+    )
+
+    assert preview["approval"]["kwargs"]["body_is_html"] is True
+    assert approved["success"] is True
+    assert ("body_is_html" in client.calls[0][3]) is (at_execute is None)
+
+
+def test_chatter_post_html_roundtrip_through_the_gate(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.delenv("MCP_CHATTER_DIRECT", raising=False)
+    client = _VersionedChatterClient(major=17)
+    ctx = FakeCtx(client)
+
+    preview = server.chatter_post(
+        ctx, model="res.partner", record_id=7, body="<p>Hi</p>", body_is_html=True
+    )
+    approved = server.chatter_post(
+        ctx,
+        model="res.partner",
+        record_id=7,
+        body="<p>Hi</p>",
+        body_is_html=True,
+        approval=preview["approval"],
+        confirm=True,
+    )
+
+    assert approved["mode"] == "execute"
+    assert client.calls[0][3]["body_is_html"] is True
