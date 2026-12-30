@@ -284,3 +284,109 @@ def test_build_auth_passes_hardening_env(monkeypatch):
     assert posture["require_aud"] is True
     assert posture["require_iss"] is True
     assert posture["introspection_cache_ttl"] == 30.0
+
+
+def test_static_token_env_reads_preferred_and_alias(monkeypatch):
+    monkeypatch.delenv("MCP_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("MCP_HTTP_AUTH_TOKEN", raising=False)
+    assert auth.static_token_value() is None
+    assert auth.static_token_configured() is False
+
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "  token-1  ")
+    assert auth.static_token_value() == "token-1"
+    assert auth.static_token_configured() is True
+    posture = auth.static_token_posture()
+    assert posture == {"enabled": True, "env_var": "MCP_AUTH_TOKEN"}
+    assert "token-1" not in json.dumps(posture)
+
+    monkeypatch.delenv("MCP_AUTH_TOKEN")
+    monkeypatch.setenv("MCP_HTTP_AUTH_TOKEN", "alias-token")
+    assert auth.static_token_value() == "alias-token"
+
+
+def _invoke_asgi(app, scope):
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(app(scope, receive, send))
+    return sent
+
+
+def _ok_asgi_app(calls):
+    async def app(scope, receive, send):
+        calls.append(scope["type"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    return app
+
+
+def test_static_token_middleware_accepts_valid_bearer():
+    calls = []
+    middleware = auth.StaticTokenMiddleware(_ok_asgi_app(calls), "shared-secret")
+    for scheme in ("Bearer", "bearer"):
+        sent = _invoke_asgi(
+            middleware,
+            {
+                "type": "http",
+                "path": "/mcp",
+                "headers": [
+                    (b"authorization", f"{scheme} shared-secret".encode("ascii"))
+                ],
+            },
+        )
+        assert [m["status"] for m in sent if m["type"] == "http.response.start"] == [
+            200
+        ]
+        assert sent[-1]["body"] == b"ok"
+    assert calls == ["http", "http"]
+
+
+def test_static_token_middleware_rejects_missing_and_wrong_tokens():
+    cases = [
+        [],
+        [(b"authorization", b"Bearer wrong-token")],
+        [(b"authorization", b"Basic shared-secret")],
+        [(b"authorization", b"Bearer")],
+    ]
+    for headers in cases:
+        calls = []
+        middleware = auth.StaticTokenMiddleware(_ok_asgi_app(calls), "shared-secret")
+        sent = _invoke_asgi(
+            middleware, {"type": "http", "path": "/mcp", "headers": headers}
+        )
+        assert calls == [], headers
+        start = sent[0]
+        assert start["type"] == "http.response.start"
+        assert start["status"] == 401
+        headers_out = dict(start["headers"])
+        assert b"application/json" in headers_out[b"content-type"]
+        assert b"Bearer" in headers_out[b"www-authenticate"]
+        body = json.loads(sent[-1]["body"])
+        assert body["error"] == "invalid_token"
+
+
+def test_static_token_middleware_passes_through_non_http_scopes():
+    calls = []
+    middleware = auth.StaticTokenMiddleware(_ok_asgi_app(calls), "shared-secret")
+    _invoke_asgi(middleware, {"type": "lifespan"})
+    assert calls == ["lifespan"]
+
+
+def test_runtime_security_report_exposes_static_token_posture(monkeypatch):
+    import importlib
+
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.delenv("MCP_HTTP_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("MCP_AUTH_TOKEN", raising=False)
+    assert server.runtime_security_report()["static_token"]["enabled"] is False
+
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "super-secret")
+    report = server.runtime_security_report()
+    assert report["static_token"]["enabled"] is True
+    assert "super-secret" not in json.dumps(report)

@@ -2107,6 +2107,103 @@ def test_chatter_post_passes_optional_kwargs_through(monkeypatch):
     assert kwargs["body"] == "Body"
 
 
+class _VersionedChatterClient(_ChatterClient):
+    def __init__(self, version="18.0", post_result=4242):
+        super().__init__(post_result=post_result)
+        self.version = version
+
+    def get_server_version(self):
+        return {"server_version": self.version, "server_version_info": [int(self.version.split(".")[0]), 0, 0, "final", 0, ""]}
+
+
+def test_chatter_post_marks_body_as_html_on_odoo_17_plus(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.setenv("MCP_CHATTER_DIRECT", "1")
+    client = _VersionedChatterClient(version="18.0")
+
+    result = server.chatter_post(
+        FakeCtx(client),
+        model="project.task",
+        record_id=2641,
+        body="<h3>Hasil</h3><p>Detail</p>",
+    )
+
+    assert result["success"] is True
+    kwargs = client.calls[0][3]
+    assert kwargs["body"] == "<h3>Hasil</h3><p>Detail</p>"
+    assert kwargs["body_is_html"] is True
+
+
+def test_chatter_post_omits_body_is_html_on_odoo_16(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.setenv("MCP_CHATTER_DIRECT", "1")
+    client = _VersionedChatterClient(version="16.0")
+
+    result = server.chatter_post(
+        FakeCtx(client), model="res.partner", record_id=7, body="<p>Hi</p>"
+    )
+
+    assert result["success"] is True
+    assert "body_is_html" not in client.calls[0][3]
+
+
+def test_chatter_post_preview_token_includes_html_mode(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.delenv("MCP_CHATTER_DIRECT", raising=False)
+    client = _VersionedChatterClient(version="19.0")
+    ctx = FakeCtx(client)
+
+    preview = server.chatter_post(
+        ctx, model="res.partner", record_id=7, body="<p>Hi</p>"
+    )
+    assert preview["approval"]["kwargs"]["body_is_html"] is True
+
+    approved = server.chatter_post(
+        ctx,
+        model="res.partner",
+        record_id=7,
+        body="<p>Hi</p>",
+        approval=preview["approval"],
+        confirm=True,
+    )
+    assert approved["success"] is True
+    assert client.calls[0][3]["body_is_html"] is True
+
+
+def test_execute_method_message_post_marks_body_as_html_on_odoo_18(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.setenv("ODOO_MCP_ALLOWED_SIDE_EFFECT_METHODS", "project.task.message_post")
+    client = _VersionedChatterClient(version="18.0")
+
+    result = server.execute_method(
+        FakeCtx(client),
+        model="project.task",
+        method="message_post",
+        args=[[2641]],
+        kwargs={"body": "<p>Hi</p>", "message_type": "comment"},
+    )
+
+    assert result["success"] is True
+    assert client.calls[0][3]["body_is_html"] is True
+
+
+def test_execute_method_message_post_respects_explicit_body_is_html_false(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.setenv("ODOO_MCP_ALLOWED_SIDE_EFFECT_METHODS", "project.task.message_post")
+    client = _VersionedChatterClient(version="18.0")
+
+    result = server.execute_method(
+        FakeCtx(client),
+        model="project.task",
+        method="message_post",
+        args=[[2641]],
+        kwargs={"body": "<p>Hi</p>", "body_is_html": False},
+    )
+
+    assert result["success"] is True
+    assert client.calls[0][3]["body_is_html"] is False
+
+
 def test_chatter_post_token_is_deterministic_for_same_payload(monkeypatch):
     server = importlib.import_module("odoo_mcp.server")
     monkeypatch.delenv("MCP_CHATTER_DIRECT", raising=False)

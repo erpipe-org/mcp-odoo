@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `chatter_post` and `execute_method` calls to `message_post` now send
+  `body_is_html=True` on Odoo 17+, so HTML formatting renders in chatter/log
+  notes instead of appearing as escaped literal tags. Odoo 16 and earlier
+  already treat the body as HTML and are unchanged.
+
+### Added
+
+- Static bearer-token authentication for HTTP transports (`MCP_AUTH_TOKEN`,
+  alias `MCP_HTTP_AUTH_TOKEN`). When set, every Streamable HTTP / SSE request
+  must send `Authorization: Bearer <token>`; missing or wrong tokens get a
+  `401` JSON response with `WWW-Authenticate: Bearer`. stdio is unaffected, the
+  token is never printed or exposed in `health_check`
+  (`runtime.static_token.enabled` reports only whether auth is on), and setting
+  both the static token and `ODOO_MCP_AUTH_*` OAuth fails at startup instead of
+  silently picking one.
+
 ## [1.3.2] - 2026-08-19
 
 ### Changed

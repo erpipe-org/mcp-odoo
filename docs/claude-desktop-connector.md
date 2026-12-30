@@ -199,7 +199,19 @@ If you see `403 Forbidden` or `Invalid host header` errors, the forwarded
 
 ---
 
-## 4. OAuth 2.1 resource server (optional but recommended)
+## 4. HTTP authentication
+
+For a small deployment, a single shared key is enough: set `MCP_AUTH_TOKEN`
+(alias `MCP_HTTP_AUTH_TOKEN`) and start a Streamable HTTP / SSE transport.
+Every request must then include `Authorization: Bearer <token>`; missing or
+wrong tokens return `401`. stdio ignores the variable with a warning.
+
+For multi-user deployments, use the OAuth 2.1 resource server described below.
+Static token and OAuth (`ODOO_MCP_AUTH_*`) are mutually exclusive.
+
+---
+
+## 4b. OAuth 2.1 resource server (optional but recommended)
 
 When the connector is exposed on the internet, enable the built-in OAuth
 resource-server mode so only clients with valid bearer tokens can use it. The

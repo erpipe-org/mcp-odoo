@@ -62,7 +62,9 @@ record rule (Odoo masks unauthorized IDs as missing).
 | Hallucinated model names (`account.invoice`) | `lookup_model_history(name=...)` maps old names to current ones. |
 | Agent loops `read_record` | `health_check` → `runtime.n_plus_one.hot_models` flags it; batch with `search_records` and an `["id", "in", [...]]` domain. |
 | Intermittent `Failed to connect` | Read-only calls retry automatically (`ODOO_MCP_RETRY_ATTEMPTS`, default 2, exponential backoff). Persistent failures: check URL/SSL (`ODOO_VERIFY_SSL`), proxy, and Odoo worker availability. |
-| HTTP transport refuses to start | Non-local binds need `--allow-remote-http` (or `MCP_ALLOW_REMOTE_HTTP=1`) — deliberate, keep it behind your own auth proxy. |
+| HTTP transport refuses to start | Non-local binds need `--allow-remote-http` (or `MCP_ALLOW_REMOTE_HTTP=1`) — deliberate; protect it with `MCP_AUTH_TOKEN`, `ODOO_MCP_AUTH_*`, or your own auth proxy. |
+| HTTP requests return `401 invalid_token` | Server has `MCP_AUTH_TOKEN` set; send `Authorization: Bearer <token>`. `MCP_HTTP_AUTH_TOKEN` is an alias, and both appear as `runtime.static_token.enabled` in `health_check`. |
+| `Configure either MCP_AUTH_TOKEN ... or ODOO_MCP_AUTH_* ... not both` | Remove one of the two HTTP auth modes. |
 
 ## When opening an issue
 

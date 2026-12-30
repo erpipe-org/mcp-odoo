@@ -33,6 +33,7 @@ from .diagnostics import (
 from .tool_helpers import (
     max_attachment_upload_bytes,
     normalize_domain_input,
+    odoo_major_version,
     truthy_env,
     validate_method_name,
     validate_model_name,
@@ -522,6 +523,20 @@ def _execute_approved_write_gated(
         return {"success": False, "tool": "execute_approved_write", "error": str(e)}
 
 
+def _message_body_is_html_supported(odoo: Any) -> bool:
+    """Whether message_post accepts body_is_html (Odoo 17+).
+
+    Since Odoo 17, message_post escapes plain-string bodies and only treats
+    them as HTML when Markup is used server-side or body_is_html=True is
+    passed over RPC. Odoo 16 and earlier always treat the body as raw HTML.
+    """
+    try:
+        major = odoo_major_version(odoo)
+    except Exception:
+        return False
+    return major is not None and major >= 17
+
+
 def _build_chatter_payload(
     *,
     model: str,
@@ -531,10 +546,13 @@ def _build_chatter_payload(
     subtype_xmlid: Optional[str],
     partner_ids: Optional[List[int]],
     attachment_ids: Optional[List[int]],
+    body_is_html: bool = False,
     instance: str = "default",
 ) -> Dict[str, Any]:
     """Build the canonical message_post call payload (deterministic ordering)."""
     kwargs: Dict[str, Any] = {"body": body, "message_type": message_type}
+    if body_is_html:
+        kwargs["body_is_html"] = True
     if subtype_xmlid:
         kwargs["subtype_xmlid"] = subtype_xmlid
     if partner_ids:
@@ -602,6 +620,7 @@ def chatter_post(
             subtype_xmlid=subtype_xmlid,
             partner_ids=partner_ids,
             attachment_ids=attachment_ids,
+            body_is_html=_message_body_is_html_supported(odoo),
             instance=instance_name,
         )
         token = build_approval_token(canonical)
@@ -784,6 +803,13 @@ def execute_method(
         refusal = check_rate(instance_name, "execute_method")
         if refusal is not None:
             return refusal
+        if (
+            method == "message_post"
+            and "body_is_html" not in kwargs
+            and isinstance(kwargs.get("body"), str)
+            and _message_body_is_html_supported(odoo)
+        ):
+            kwargs = {**kwargs, "body_is_html": True}
         try:
             result = odoo.execute_method(model, method, *args, **kwargs)
         except xmlrpc.client.Fault as fault:
