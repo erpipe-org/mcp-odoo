@@ -6,6 +6,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `uv.lock` now resolves the MCP SDK to 2.4.1 on Python 3.11+ (was 2.0.0).
+  SDK releases before 2.4 wrap the `structuredContent` of tools that return a
+  plain dict (`execute_method`, `preview_write`, `validate_write`,
+  `chatter_post`, …) under a `result` key, so a server run from a checkout
+  (`uv run`) answered in a different shape than the published package
+  (`uvx odoo-mcp`). Python 3.10 stays on SDK 2.3, which still wraps.
 - Requests to Odoo (XML-RPC and JSON-2) now send `User-Agent:
   odoo-mcp/<version>` instead of Python's default `Python-urllib/3.x` /
   `Python-xmlrpc/3.x`, which WAFs such as Cloudflare's Browser Integrity Check
