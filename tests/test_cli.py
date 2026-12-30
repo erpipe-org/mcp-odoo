@@ -326,6 +326,111 @@ def test_configure_mcp_runtime_keeps_safe_local_transport_defaults():
     assert security.allowed_origins == cli.DEFAULT_ALLOWED_ORIGINS
 
 
+def _clear_http_auth_env(monkeypatch):
+    for key in list(cli_env_keys()):
+        monkeypatch.delenv(key, raising=False)
+
+
+def cli_env_keys():
+    import os
+
+    return [
+        key
+        for key in os.environ
+        if key in {"MCP_AUTH_TOKEN", "MCP_HTTP_AUTH_TOKEN"}
+        or key.startswith("ODOO_MCP_AUTH_")
+    ]
+
+
+def test_cli_http_with_static_token_uses_wrapped_server(monkeypatch, capsys):
+    cli = importlib.import_module("odoo_mcp.__main__")
+    _clear_http_auth_env(monkeypatch)
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "shared-secret")
+    captured = {}
+
+    def fake_run_http(args, options, token):
+        captured["args"] = args
+        captured["options"] = options
+        captured["token"] = token
+
+    def fail_run(*args, **kwargs):
+        raise AssertionError("mcp.run should not be called with static token auth")
+
+    monkeypatch.setattr(cli, "run_http_with_static_token", fake_run_http)
+    monkeypatch.setattr(cli.mcp, "run", fail_run)
+    monkeypatch.setattr(
+        cli.sys,
+        "argv",
+        ["odoo-mcp", "--transport", "streamable-http", "--host", "127.0.0.1"],
+    )
+
+    assert cli.main() == 0
+    assert captured["token"] == "shared-secret"
+    assert captured["args"].transport == "streamable-http"
+    assert "transport_security" in captured["options"]
+    err = capsys.readouterr().err
+    assert "Static bearer token auth enabled" in err
+    assert "shared-secret" not in err
+
+
+def test_cli_warns_static_token_ignored_on_stdio(monkeypatch, capsys):
+    cli = importlib.import_module("odoo_mcp.__main__")
+    _clear_http_auth_env(monkeypatch)
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "shared-secret")
+    calls = []
+    monkeypatch.setattr(
+        cli.mcp, "run", lambda *, transport, **kwargs: calls.append(transport)
+    )
+    monkeypatch.setattr(cli.sys, "argv", ["odoo-mcp"])
+
+    assert cli.main() == 0
+    assert calls == ["stdio"]
+    err = capsys.readouterr().err
+    assert "MCP_AUTH_TOKEN" in err
+    assert "ignored" in err
+    assert "shared-secret" not in err
+
+
+def test_cli_rejects_static_token_with_oauth(monkeypatch):
+    cli = importlib.import_module("odoo_mcp.__main__")
+    _clear_http_auth_env(monkeypatch)
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "shared-secret")
+    monkeypatch.setenv("ODOO_MCP_AUTH_ISSUER_URL", "https://as.example.com")
+    monkeypatch.setenv("ODOO_MCP_AUTH_INTROSPECTION_URL", "https://as.example.com/introspect")
+    monkeypatch.setenv("ODOO_MCP_AUTH_RESOURCE_URL", "https://mcp.example.com/mcp")
+    args = cli.parse_args(["--transport", "streamable-http"])
+
+    try:
+        cli.configure_mcp_runtime(args)
+    except ValueError as exc:
+        assert "not both" in str(exc)
+    else:
+        raise AssertionError("static token + OAuth should be rejected")
+
+
+def test_build_http_app_with_static_token_wraps_streamable_and_sse(monkeypatch):
+    cli = importlib.import_module("odoo_mcp.__main__")
+    sentinel = object()
+    monkeypatch.setattr(
+        cli.mcp, "streamable_http_app", lambda **kwargs: sentinel, raising=False
+    )
+    monkeypatch.setattr(cli.mcp, "sse_app", lambda **kwargs: sentinel, raising=False)
+
+    args = cli.parse_args(["--transport", "streamable-http"])
+    options = cli.configure_mcp_runtime(args)
+    app = cli.build_http_app_with_static_token(args, options, "shared-secret")
+    assert isinstance(app, cli.StaticTokenMiddleware)
+    assert app.app is sentinel
+
+    sse_args = cli.parse_args(["--transport", "sse"])
+    sse_options = cli.configure_mcp_runtime(sse_args)
+    sse_app = cli.build_http_app_with_static_token(
+        sse_args, sse_options, "shared-secret"
+    )
+    assert isinstance(sse_app, cli.StaticTokenMiddleware)
+    assert sse_app.app is sentinel
+
+
 def test_health_payload_returns_none_transport_security_when_unavailable(monkeypatch):
     cli = importlib.import_module("odoo_mcp.__main__")
 

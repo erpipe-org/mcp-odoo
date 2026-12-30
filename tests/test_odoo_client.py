@@ -335,6 +335,7 @@ def test_json2_initialization_validates_bearer_without_xmlrpc(
                 "Authorization": "bearer json2-key",
                 "Content-type": "application/json",
                 "Accept": "application/json",
+                "User-agent": odoo_client_module.http_user_agent(),
                 "X-odoo-database": "demo-db",
             },
             "body": {},
@@ -1318,3 +1319,41 @@ def test_redirect_transport_request_decodes_bytes_location_header(
         odoo_client_module.xmlrpc.client.Transport, "request", fake_request
     )
     assert transport.request("odoo.example.test", "/start", b"<body/>") == {"ok": True}
+
+
+# ----- User-Agent ---------------------------------------------------------
+
+
+def test_http_user_agent_identifies_as_odoo_mcp(monkeypatch, odoo_client_module):
+    monkeypatch.delenv("ODOO_MCP_USER_AGENT", raising=False)
+    agent = odoo_client_module.http_user_agent()
+    assert agent.startswith("odoo-mcp")
+    assert "python" not in agent.lower()
+
+    monkeypatch.setenv("ODOO_MCP_USER_AGENT", "  my-proxy-agent/1.0  ")
+    assert odoo_client_module.http_user_agent() == "my-proxy-agent/1.0"
+
+    def missing(name):
+        raise odoo_client_module.importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.delenv("ODOO_MCP_USER_AGENT")
+    monkeypatch.setattr(odoo_client_module.importlib.metadata, "version", missing)
+    assert odoo_client_module.http_user_agent() == "odoo-mcp"
+
+
+def test_json2_requests_send_odoo_mcp_user_agent(monkeypatch, odoo_client_module):
+    monkeypatch.delenv("ODOO_MCP_USER_AGENT", raising=False)
+    client, calls = build_json2_client(monkeypatch, odoo_client_module)
+    client._json2_call("res.partner", "search_read", {})
+
+    assert calls
+    for call in calls:
+        headers = {key.lower(): value for key, value in call["headers"].items()}
+        assert headers["user-agent"] == odoo_client_module.http_user_agent()
+        assert not headers["user-agent"].startswith("Python-urllib")
+
+
+def test_xmlrpc_transport_sends_odoo_mcp_user_agent(monkeypatch, odoo_client_module):
+    monkeypatch.setenv("ODOO_MCP_USER_AGENT", "custom-agent/2")
+    transport = odoo_client_module.RedirectTransport()
+    assert transport.user_agent == "custom-agent/2"

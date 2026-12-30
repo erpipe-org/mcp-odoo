@@ -57,12 +57,16 @@ record rule (Odoo masks unauthorized IDs as missing).
 | Symptom | Cause / fix |
 | --- | --- |
 | `write execution disabled` | Set `ODOO_MCP_ENABLE_WRITES=1` (writes are off by default). |
+| `Approval token does not match` although the approval was passed back unchanged | A gateway or connector wrapper is redacting the `token` field. Pass the approval back with its `approval_id` field intact — it holds the same value and is accepted in place of `token`. |
 | `approval token has not been validated` | Call `validate_write` (with live metadata) before `execute_approved_write`; tokens expire after 10 minutes and are session-bound. |
 | `method ... is not allowed` on `execute_method` | Direct `create/write/unlink` are always blocked; side-effect methods need a review entry — see the policy file in [docs/architecture.md](./architecture.md) and `odoo_mcp_policy.json.example`. |
 | Hallucinated model names (`account.invoice`) | `lookup_model_history(name=...)` maps old names to current ones. |
 | Agent loops `read_record` | `health_check` → `runtime.n_plus_one.hot_models` flags it; batch with `search_records` and an `["id", "in", [...]]` domain. |
+| `HTTP 403` with Cloudflare `Error 1010` / `browser_signature_banned` when reaching Odoo | The WAF in front of Odoo blocks the client by `User-Agent`. odoo-mcp identifies as `odoo-mcp/<version>` (older releases sent Python's default agent, which Cloudflare's Browser Integrity Check rejects) — upgrade, or set `ODOO_MCP_USER_AGENT` to an agent the WAF allows. |
 | Intermittent `Failed to connect` | Read-only calls retry automatically (`ODOO_MCP_RETRY_ATTEMPTS`, default 2, exponential backoff). Persistent failures: check URL/SSL (`ODOO_VERIFY_SSL`), proxy, and Odoo worker availability. |
-| HTTP transport refuses to start | Non-local binds need `--allow-remote-http` (or `MCP_ALLOW_REMOTE_HTTP=1`) — deliberate, keep it behind your own auth proxy. |
+| HTTP transport refuses to start | Non-local binds need `--allow-remote-http` (or `MCP_ALLOW_REMOTE_HTTP=1`) — deliberate; protect it with `MCP_AUTH_TOKEN`, `ODOO_MCP_AUTH_*`, or your own auth proxy. |
+| HTTP requests return `401 invalid_token` | Server has `MCP_AUTH_TOKEN` set; send `Authorization: Bearer <token>`. `MCP_HTTP_AUTH_TOKEN` is an alias, and both appear as `runtime.static_token.enabled` in `health_check`. |
+| `Configure either MCP_AUTH_TOKEN ... or ODOO_MCP_AUTH_* ... not both` | Remove one of the two HTTP auth modes. |
 
 ## When opening an issue
 

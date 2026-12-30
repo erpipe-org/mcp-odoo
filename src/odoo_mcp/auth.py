@@ -1,11 +1,18 @@
-"""OAuth 2.1 resource-server support for the Streamable HTTP transport.
+"""HTTP authentication helpers: OAuth 2.1 resource-server support and a
+simple static bearer token for Streamable HTTP / SSE transports.
 
-Opt-in: set the ODOO_MCP_AUTH_* environment variables and start an HTTP
+OAuth opt-in: set the ODOO_MCP_AUTH_* environment variables and start an HTTP
 transport. The server then advertises RFC 9728 protected-resource metadata
 and rejects requests without a valid bearer token. Tokens are validated
 against the authorization server's RFC 7662 introspection endpoint —
 works with Keycloak, Auth0, Authentik, and any AS that supports
 introspection. stdio transport is unaffected.
+
+Static token opt-in: set MCP_AUTH_TOKEN (alias: MCP_HTTP_AUTH_TOKEN) and start
+an HTTP transport. Every HTTP request must then send
+``Authorization: Bearer <token>``. This is a single shared key intended for
+small/private deployments; OAuth remains the better fit for multi-user setups.
+The two modes are mutually exclusive. stdio transport is unaffected.
 
 Env vars:
 - ODOO_MCP_AUTH_ISSUER_URL          authorization server issuer (required)
@@ -28,6 +35,8 @@ Env vars:
 from __future__ import annotations
 
 import hashlib
+import hmac
+import json
 import logging
 import os
 import time
@@ -37,17 +46,99 @@ import httpx2
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from pydantic import AnyHttpUrl
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .schema_cache import BoundedTTLCache
 
 logger = logging.getLogger(__name__)
 
 AUTH_ENV_PREFIX = "ODOO_MCP_AUTH_"
+STATIC_TOKEN_ENVS = ("MCP_AUTH_TOKEN", "MCP_HTTP_AUTH_TOKEN")
 
 
 def _env(name: str) -> str | None:
     value = os.environ.get(f"{AUTH_ENV_PREFIX}{name}", "").strip()
     return value or None
+
+
+def static_token_value() -> str | None:
+    """Return the configured shared bearer token, or None when unset."""
+    for name in STATIC_TOKEN_ENVS:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return None
+
+
+def static_token_configured() -> bool:
+    """True when a static HTTP bearer token is configured."""
+    return static_token_value() is not None
+
+
+def static_token_posture() -> dict[str, Any]:
+    """Non-secret static-token posture for health_check."""
+    return {
+        "enabled": static_token_configured(),
+        "env_var": STATIC_TOKEN_ENVS[0],
+    }
+
+
+def _bearer_token_from_header(header: str | None) -> str | None:
+    if not header:
+        return None
+    parts = header.split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    token = parts[1].strip()
+    return token or None
+
+
+class StaticTokenMiddleware:
+    """ASGI middleware enforcing a single static bearer token on HTTP requests."""
+
+    def __init__(self, app: ASGIApp, token: str) -> None:
+        self.app = app
+        self.token = token
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        header: str | None = None
+        for key, value in scope.get("headers") or ():
+            if key.lower() == b"authorization":
+                header = value.decode("latin-1")
+                break
+        provided = _bearer_token_from_header(header)
+        if provided is None or not hmac.compare_digest(
+            provided.encode("utf-8"), self.token.encode("utf-8")
+        ):
+            await self._reject(send)
+            return
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    async def _reject(send: Send) -> None:
+        body = json.dumps(
+            {"error": "invalid_token", "error_description": "Authentication required"}
+        ).encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 401,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                    (
+                        b"www-authenticate",
+                        b'Bearer error="invalid_token", '
+                        b'error_description="Authentication required"',
+                    ),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
 
 
 def auth_required_scopes() -> list[str]:

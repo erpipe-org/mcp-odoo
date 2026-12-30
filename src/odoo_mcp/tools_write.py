@@ -19,6 +19,8 @@ from mcp.server.mcpserver import Context, Elicit, Resolve
 from pydantic import Field
 
 from .agent_tools import (
+    approval_token_fields,
+    approval_token_from,
     build_approval_token,
     build_write_preview_report,
     validate_write_report,
@@ -33,6 +35,7 @@ from .diagnostics import (
 from .tool_helpers import (
     max_attachment_upload_bytes,
     normalize_domain_input,
+    odoo_major_version,
     truthy_env,
     validate_method_name,
     validate_model_name,
@@ -235,7 +238,7 @@ def preview_write(
             operation=str(operation).strip().lower(),
             record_ids=[int(rid) for rid in record_ids or []],
             instance=_srv().resolve_instance_name(instance),
-            token=str((report.get("approval") or {}).get("token") or "") or None,
+            token=approval_token_from(report.get("approval") or {}) or None,
         )
         return report
     except Exception as e:
@@ -347,7 +350,7 @@ def validate_write(
             operation=str(operation).strip().lower(),
             record_ids=[int(rid) for rid in record_ids or []],
             instance=instance_name,
-            token=str((report.get("approval") or {}).get("token") or "") or None,
+            token=approval_token_from(report.get("approval") or {}) or None,
             detail=None if report.get("success") else "validation issues present",
         )
         return report
@@ -389,7 +392,7 @@ async def execute_approved_write_tool(
             model=str(approval.get("model") or "") or None,
             operation=str(approval.get("operation") or "") or None,
             instance=str(approval.get("instance") or "") or None,
-            token=str(approval.get("token") or "") or None,
+            token=approval_token_from(approval) or None,
             detail=detail,
         )
         return {
@@ -419,7 +422,7 @@ def execute_approved_write(
         operation=str(approval.get("operation") or "") or None,
         record_ids=safe_record_ids,
         instance=str(approval.get("instance") or "") or None,
-        token=str(approval.get("token") or "") or None,
+        token=approval_token_from(approval) or None,
         detail=report.get("error"),
     )
     return report
@@ -509,7 +512,7 @@ def _execute_approved_write_gated(
             _, odoo = app_context.get_client(approval_instance)
 
         result = odoo.execute_method(model, operation, *args, **kwargs)
-        app_context.write_approvals.pop(str(approval.get("token", "")), None)
+        app_context.write_approvals.pop(approval_token_from(approval), None)
         return {
             "success": True,
             "tool": "execute_approved_write",
@@ -522,6 +525,20 @@ def _execute_approved_write_gated(
         return {"success": False, "tool": "execute_approved_write", "error": str(e)}
 
 
+def _message_body_is_html_supported(odoo: Any) -> bool:
+    """Whether message_post accepts body_is_html (Odoo 17+).
+
+    Since Odoo 17, message_post escapes plain-string bodies and only treats
+    them as HTML when Markup is used server-side or body_is_html=True is
+    passed over RPC. Odoo 16 and earlier always treat the body as raw HTML.
+    """
+    try:
+        major = odoo_major_version(odoo)
+    except Exception:
+        return False
+    return major is not None and major >= 17
+
+
 def _build_chatter_payload(
     *,
     model: str,
@@ -531,10 +548,13 @@ def _build_chatter_payload(
     subtype_xmlid: Optional[str],
     partner_ids: Optional[List[int]],
     attachment_ids: Optional[List[int]],
+    body_is_html: bool = False,
     instance: str = "default",
 ) -> Dict[str, Any]:
     """Build the canonical message_post call payload (deterministic ordering)."""
     kwargs: Dict[str, Any] = {"body": body, "message_type": message_type}
+    if body_is_html:
+        kwargs["body_is_html"] = True
     if subtype_xmlid:
         kwargs["subtype_xmlid"] = subtype_xmlid
     if partner_ids:
@@ -577,7 +597,9 @@ def chatter_post(
     Modes:
     - Default (gated): first call returns ``mode=preview`` with an approval
       token. Re-call with the same arguments plus ``approval`` and
-      ``confirm=true`` to send.
+      ``confirm=true`` to send. The token is also returned as
+      ``approval.approval_id``, which is accepted when a gateway has redacted
+      the ``token`` field.
     - Direct (``MCP_CHATTER_DIRECT=1``): the message is posted on the first
       call without a token.
 
@@ -602,6 +624,7 @@ def chatter_post(
             subtype_xmlid=subtype_xmlid,
             partner_ids=partner_ids,
             attachment_ids=attachment_ids,
+            body_is_html=_message_body_is_html_supported(odoo),
             instance=instance_name,
         )
         token = build_approval_token(canonical)
@@ -638,17 +661,20 @@ def chatter_post(
                 "mode": "preview",
                 "model": model,
                 "record_id": record_id,
-                "approval": {**canonical, "token": token},
+                "approval": {**canonical, **approval_token_fields(token)},
                 "warnings": [
                     "Preview only. Re-call chatter_post with the returned approval "
                     "and confirm=true to actually post."
                 ],
             }
 
-        provided_token = str(approval.get("token", ""))
+        provided_token = approval_token_from(approval)
         if provided_token != token:
             raise ValueError(
-                "Approval token does not match the chatter payload — re-run preview."
+                "Approval token does not match the chatter payload — re-run preview "
+                "and pass the returned approval object back unchanged. If a gateway "
+                "redacts the `token` field, the `approval_id` field carries the same "
+                "value and is accepted in its place."
             )
         if not confirm:
             raise ValueError(
@@ -784,6 +810,13 @@ def execute_method(
         refusal = check_rate(instance_name, "execute_method")
         if refusal is not None:
             return refusal
+        if (
+            method == "message_post"
+            and "body_is_html" not in kwargs
+            and isinstance(kwargs.get("body"), str)
+            and _message_body_is_html_supported(odoo)
+        ):
+            kwargs = {**kwargs, "body_is_html": True}
         try:
             result = odoo.execute_method(model, method, *args, **kwargs)
         except xmlrpc.client.Fault as fault:

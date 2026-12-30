@@ -13,11 +13,21 @@ import traceback
 
 from mcp.server.transport_security import TransportSecuritySettings
 
-from .auth import build_auth
+from .auth import (
+    StaticTokenMiddleware,
+    auth_configured,
+    build_auth,
+    static_token_value,
+)
 from .server import mcp
 
 SUPPORTED_MCP_TRANSPORTS = {"stdio", "streamable-http", "sse"}
-SECRET_ENV_KEYS = {"ODOO_PASSWORD", "ODOO_API_KEY", "MCP_HTTP_AUTH_TOKEN"}
+SECRET_ENV_KEYS = {
+    "ODOO_PASSWORD",
+    "ODOO_API_KEY",
+    "MCP_AUTH_TOKEN",
+    "MCP_HTTP_AUTH_TOKEN",
+}
 LOCAL_HTTP_HOSTS = {"127.0.0.1", "localhost", "::1"}
 DEFAULT_ALLOWED_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
 DEFAULT_ALLOWED_ORIGINS = [
@@ -240,10 +250,24 @@ def configure_mcp_runtime(args: argparse.Namespace) -> dict[str, object]:
             file=sys.stderr,
         )
     mcp.settings.log_level = args.log_level
+    token = static_token_value()
+    if token and auth_configured():
+        raise ValueError(
+            "Configure either MCP_AUTH_TOKEN (static bearer token) or "
+            "ODOO_MCP_AUTH_* (OAuth resource server), not both."
+        )
     configure_oauth(args)
     if args.transport == "stdio":
+        if token:
+            print(
+                "MCP_AUTH_TOKEN is set but the transport is stdio; "
+                "static bearer auth only protects HTTP transports and will be ignored.",
+                file=sys.stderr,
+            )
         setattr(mcp, "_odoo_runtime", {"transport": "stdio"})
         return {}
+    if token:
+        print("Static bearer token auth enabled (MCP_AUTH_TOKEN).", file=sys.stderr)
 
     security = TransportSecuritySettings(
         allowed_hosts=parse_csv_env(args.allowed_hosts) or DEFAULT_ALLOWED_HOSTS,
@@ -291,6 +315,44 @@ def configure_oauth(args: argparse.Namespace) -> None:
         f"OAuth resource server enabled (issuer: {auth_settings.issuer_url})",
         file=sys.stderr,
     )
+
+
+def build_http_app_with_static_token(
+    args: argparse.Namespace,
+    runtime_options: dict[str, object],
+    token: str,
+) -> StaticTokenMiddleware:
+    """Build the HTTP MCP app wrapped in static bearer-token middleware."""
+    security = runtime_options.get("transport_security")
+    if args.transport == "streamable-http":
+        app = mcp.streamable_http_app(
+            streamable_http_path=args.path,
+            transport_security=security,  # type: ignore[arg-type]
+        )
+    else:
+        app = mcp.sse_app(
+            transport_security=security,  # type: ignore[arg-type]
+        )
+    return StaticTokenMiddleware(app, token)
+
+
+def run_http_with_static_token(
+    args: argparse.Namespace,
+    runtime_options: dict[str, object],
+    token: str,
+) -> None:
+    """Serve an HTTP transport wrapped in static bearer-token middleware."""
+    import anyio
+    import uvicorn
+
+    app = build_http_app_with_static_token(args, runtime_options, token)
+    config = uvicorn.Config(
+        app,
+        host=args.host,
+        port=args.port,
+        log_level=args.log_level.lower(),
+    )
+    anyio.run(uvicorn.Server(config).serve)
 
 
 def health_payload(args: argparse.Namespace) -> dict[str, object]:
@@ -348,7 +410,11 @@ def main() -> int:
             if args.transport == "streamable-http":
                 print(f"  Path: {args.path}", file=sys.stderr)
         sys.stderr.flush()
-        mcp.run(transport=args.transport, **runtime_options)
+        token = static_token_value()
+        if token and args.transport in {"streamable-http", "sse"}:
+            run_http_with_static_token(args, runtime_options, token)
+        else:
+            mcp.run(transport=args.transport, **runtime_options)
 
         print("MCP server stopped normally", file=sys.stderr)
         return 0

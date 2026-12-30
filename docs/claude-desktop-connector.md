@@ -100,6 +100,33 @@ odoo-mcp \
 The server listens on `http://127.0.0.1:8000/mcp`. The reverse proxy handles
 TLS and forwards to this address.
 
+### Run as a systemd user service (Linux)
+
+To keep the server running after logout and across reboots, install it as a
+systemd **user** service from a checkout. Put the environment variables above
+in a `.env` file in the checkout, then run as the service user (not with sudo):
+
+```bash
+./scripts/install-service.sh                    # service name: odoo-mcp
+./scripts/install-service.sh -n odoo-mcp-prod   # custom service name
+./scripts/install-service.sh --print            # show the unit, change nothing
+./scripts/install-service.sh --uninstall
+```
+
+The installer auto-detects the checkout (working directory), the real `uv`
+binary (not a pyenv shim, which systemd cannot run) and the `.env` file, writes
+`~/.config/systemd/user/<name>.service`, enables it, and tries to turn on
+lingering so the service starts at boot. It runs
+`uv run --no-dev --env-file .env odoo-mcp`, i.e. straight from the checkout, so
+a `git pull` followed by `systemctl --user restart <name>` picks up new code.
+If the configured `MCP_HTTP_PORT` is already in use, the service is enabled but
+not started.
+
+```bash
+systemctl --user status odoo-mcp
+journalctl --user -u odoo-mcp -f
+```
+
 ### Docker variant
 
 ```bash
@@ -199,7 +226,19 @@ If you see `403 Forbidden` or `Invalid host header` errors, the forwarded
 
 ---
 
-## 4. OAuth 2.1 resource server (optional but recommended)
+## 4. HTTP authentication
+
+For a small deployment, a single shared key is enough: set `MCP_AUTH_TOKEN`
+(alias `MCP_HTTP_AUTH_TOKEN`) and start a Streamable HTTP / SSE transport.
+Every request must then include `Authorization: Bearer <token>`; missing or
+wrong tokens return `401`. stdio ignores the variable with a warning.
+
+For multi-user deployments, use the OAuth 2.1 resource server described below.
+Static token and OAuth (`ODOO_MCP_AUTH_*`) are mutually exclusive.
+
+---
+
+## 4b. OAuth 2.1 resource server (optional but recommended)
 
 When the connector is exposed on the internet, enable the built-in OAuth
 resource-server mode so only clients with valid bearer tokens can use it. The

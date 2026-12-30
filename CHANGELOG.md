@@ -4,6 +4,45 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `uv.lock` now resolves the MCP SDK to 2.4.1 on Python 3.11+ (was 2.0.0).
+  SDK releases before 2.4 wrap the `structuredContent` of tools that return a
+  plain dict (`execute_method`, `preview_write`, `validate_write`,
+  `chatter_post`, …) under a `result` key, so a server run from a checkout
+  (`uv run`) answered in a different shape than the published package
+  (`uvx odoo-mcp`). Python 3.10 stays on SDK 2.3, which still wraps.
+- Requests to Odoo (XML-RPC and JSON-2) now send `User-Agent:
+  odoo-mcp/<version>` instead of Python's default `Python-urllib/3.x` /
+  `Python-xmlrpc/3.x`, which WAFs such as Cloudflare's Browser Integrity Check
+  reject with `403` (error 1010) before the request reaches Odoo.
+  `ODOO_MCP_USER_AGENT` overrides the value.
+- Approval objects from `preview_write`, `validate_write`, and `chatter_post`
+  now carry the approval token under `approval_id` as well as `token`, and the
+  confirmation step accepts `approval_id` when `token` is missing or was
+  replaced by a redaction placeholder. Gateways and connector wrappers that
+  scrub fields named `token` previously made every gated write and chatter
+  post fail with a token mismatch. The value is a digest of the payload, not a
+  credential, and is still checked against the server-computed token.
+- `chatter_post` and `execute_method` calls to `message_post` now send
+  `body_is_html=True` on Odoo 17+, so HTML formatting renders in chatter/log
+  notes instead of appearing as escaped literal tags. Odoo 16 and earlier
+  already treat the body as HTML and are unchanged.
+
+### Added
+
+- `scripts/install-service.sh` installs odoo-mcp as a systemd user service from
+  a checkout. It auto-detects the working directory, the `uv` binary and the
+  `.env` file; the service name is configurable (`-n`, default `odoo-mcp`).
+- Static bearer-token authentication for HTTP transports (`MCP_AUTH_TOKEN`,
+  alias `MCP_HTTP_AUTH_TOKEN`). When set, every Streamable HTTP / SSE request
+  must send `Authorization: Bearer <token>`; missing or wrong tokens get a
+  `401` JSON response with `WWW-Authenticate: Bearer`. stdio is unaffected, the
+  token is never printed or exposed in `health_check`
+  (`runtime.static_token.enabled` reports only whether auth is on), and setting
+  both the static token and `ODOO_MCP_AUTH_*` OAuth fails at startup instead of
+  silently picking one.
+
 ## [1.3.2] - 2026-08-19
 
 ### Changed

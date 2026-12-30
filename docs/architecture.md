@@ -49,7 +49,7 @@ flowchart LR
 
 Streamable HTTP and SSE are opt-in. The CLI binds to `127.0.0.1` by default and rejects non-local binds unless the operator passes `--allow-remote-http` or sets `MCP_ALLOW_REMOTE_HTTP=1`.
 
-HTTP allowlists such as `MCP_ALLOWED_HOSTS` and `MCP_ALLOWED_ORIGINS` are hardening controls, not authentication. Put remote deployments behind external auth and TLS.
+HTTP allowlists such as `MCP_ALLOWED_HOSTS` and `MCP_ALLOWED_ORIGINS` are hardening controls, not authentication. For authentication, set `MCP_AUTH_TOKEN` (static `Authorization: Bearer <token>` on every HTTP request) or the OAuth 2.1 resource-server variables `ODOO_MCP_AUTH_*`; the two modes are mutually exclusive. Put remote deployments behind TLS.
 
 ## Odoo transport model
 
