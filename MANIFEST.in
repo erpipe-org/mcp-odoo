@@ -5,7 +5,7 @@ include SECURITY.md
 include SUPPORT.md
 include docker-compose.integration.yml
 recursive-include docs *.md
-recursive-include scripts *.py
+recursive-include scripts *.py *.sh
 recursive-include tests/fixtures *
 
 global-exclude __pycache__

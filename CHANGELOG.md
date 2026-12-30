@@ -25,6 +25,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `scripts/install-service.sh` installs odoo-mcp as a systemd user service from
+  a checkout. It auto-detects the working directory, the `uv` binary and the
+  `.env` file; the service name is configurable (`-n`, default `odoo-mcp`).
 - Static bearer-token authentication for HTTP transports (`MCP_AUTH_TOKEN`,
   alias `MCP_HTTP_AUTH_TOKEN`). When set, every Streamable HTTP / SSE request
   must send `Authorization: Bearer <token>`; missing or wrong tokens get a
