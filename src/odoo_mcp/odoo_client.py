@@ -6,6 +6,7 @@ the External JSON-2 API by setting ``ODOO_TRANSPORT=json2`` and an API key.
 """
 
 import http.client
+import importlib.metadata
 import json
 import os
 import re
@@ -26,6 +27,25 @@ from .diagnostics import (
 )
 
 SUPPORTED_TRANSPORTS = {"xmlrpc", "json2"}
+
+
+def http_user_agent() -> str:
+    """User-Agent sent on every HTTP request to Odoo.
+
+    Python's stock agents (``Python-urllib/3.x``, ``Python-xmlrpc/3.x``) are
+    on the block lists of common WAFs and bot filters — e.g. Cloudflare's
+    Browser Integrity Check answers them with 403 / error 1010 before the
+    request ever reaches Odoo. Identify as ``odoo-mcp/<version>`` instead;
+    ``ODOO_MCP_USER_AGENT`` overrides it for deployments whose proxy expects
+    a specific agent.
+    """
+    override = os.environ.get("ODOO_MCP_USER_AGENT", "").strip()
+    if override:
+        return override
+    try:
+        return f"odoo-mcp/{importlib.metadata.version('odoo-mcp')}"
+    except importlib.metadata.PackageNotFoundError:
+        return "odoo-mcp"
 
 
 def _retry_attempts() -> int:
@@ -308,6 +328,7 @@ class OdooClient:
             "Authorization": f"bearer {self.api_key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            "User-Agent": http_user_agent(),
         }
         if self.json2_database_header and self.db:
             headers["X-Odoo-Database"] = self.db
@@ -437,7 +458,10 @@ class OdooClient:
         request = urllib.request.Request(
             f"{self.url}{path}",
             method="GET",
-            headers={"Accept": "application/json"},
+            headers={
+                "Accept": "application/json",
+                "User-Agent": http_user_agent(),
+            },
         )
         context = (
             ssl._create_unverified_context()
@@ -657,6 +681,7 @@ class RedirectTransport(xmlrpc.client.Transport):
         proxy: str | None = None,
     ) -> None:
         super().__init__()
+        self.user_agent = http_user_agent()
         self.timeout = timeout
         self.use_https = use_https
         self.verify_ssl = verify_ssl

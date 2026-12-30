@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Requests to Odoo (XML-RPC and JSON-2) now send `User-Agent:
+  odoo-mcp/<version>` instead of Python's default `Python-urllib/3.x` /
+  `Python-xmlrpc/3.x`, which WAFs such as Cloudflare's Browser Integrity Check
+  reject with `403` (error 1010) before the request reaches Odoo.
+  `ODOO_MCP_USER_AGENT` overrides the value.
 - Approval objects from `preview_write`, `validate_write`, and `chatter_post`
   now carry the approval token under `approval_id` as well as `token`, and the
   confirmation step accepts `approval_id` when `token` is missing or was
