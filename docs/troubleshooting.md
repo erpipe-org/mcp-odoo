@@ -57,6 +57,7 @@ record rule (Odoo masks unauthorized IDs as missing).
 | Symptom | Cause / fix |
 | --- | --- |
 | `write execution disabled` | Set `ODOO_MCP_ENABLE_WRITES=1` (writes are off by default). |
+| `Approval token does not match` although the approval was passed back unchanged | A gateway or connector wrapper is redacting the `token` field. Pass the approval back with its `approval_id` field intact — it holds the same value and is accepted in place of `token`. |
 | `approval token has not been validated` | Call `validate_write` (with live metadata) before `execute_approved_write`; tokens expire after 10 minutes and are session-bound. |
 | `method ... is not allowed` on `execute_method` | Direct `create/write/unlink` are always blocked; side-effect methods need a review entry — see the policy file in [docs/architecture.md](./architecture.md) and `odoo_mcp_policy.json.example`. |
 | Hallucinated model names (`account.invoice`) | `lookup_model_history(name=...)` maps old names to current ones. |

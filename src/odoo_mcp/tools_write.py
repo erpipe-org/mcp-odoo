@@ -19,6 +19,8 @@ from mcp.server.mcpserver import Context, Elicit, Resolve
 from pydantic import Field
 
 from .agent_tools import (
+    approval_token_fields,
+    approval_token_from,
     build_approval_token,
     build_write_preview_report,
     validate_write_report,
@@ -236,7 +238,7 @@ def preview_write(
             operation=str(operation).strip().lower(),
             record_ids=[int(rid) for rid in record_ids or []],
             instance=_srv().resolve_instance_name(instance),
-            token=str((report.get("approval") or {}).get("token") or "") or None,
+            token=approval_token_from(report.get("approval") or {}) or None,
         )
         return report
     except Exception as e:
@@ -348,7 +350,7 @@ def validate_write(
             operation=str(operation).strip().lower(),
             record_ids=[int(rid) for rid in record_ids or []],
             instance=instance_name,
-            token=str((report.get("approval") or {}).get("token") or "") or None,
+            token=approval_token_from(report.get("approval") or {}) or None,
             detail=None if report.get("success") else "validation issues present",
         )
         return report
@@ -390,7 +392,7 @@ async def execute_approved_write_tool(
             model=str(approval.get("model") or "") or None,
             operation=str(approval.get("operation") or "") or None,
             instance=str(approval.get("instance") or "") or None,
-            token=str(approval.get("token") or "") or None,
+            token=approval_token_from(approval) or None,
             detail=detail,
         )
         return {
@@ -420,7 +422,7 @@ def execute_approved_write(
         operation=str(approval.get("operation") or "") or None,
         record_ids=safe_record_ids,
         instance=str(approval.get("instance") or "") or None,
-        token=str(approval.get("token") or "") or None,
+        token=approval_token_from(approval) or None,
         detail=report.get("error"),
     )
     return report
@@ -510,7 +512,7 @@ def _execute_approved_write_gated(
             _, odoo = app_context.get_client(approval_instance)
 
         result = odoo.execute_method(model, operation, *args, **kwargs)
-        app_context.write_approvals.pop(str(approval.get("token", "")), None)
+        app_context.write_approvals.pop(approval_token_from(approval), None)
         return {
             "success": True,
             "tool": "execute_approved_write",
@@ -595,7 +597,9 @@ def chatter_post(
     Modes:
     - Default (gated): first call returns ``mode=preview`` with an approval
       token. Re-call with the same arguments plus ``approval`` and
-      ``confirm=true`` to send.
+      ``confirm=true`` to send. The token is also returned as
+      ``approval.approval_id``, which is accepted when a gateway has redacted
+      the ``token`` field.
     - Direct (``MCP_CHATTER_DIRECT=1``): the message is posted on the first
       call without a token.
 
@@ -657,17 +661,20 @@ def chatter_post(
                 "mode": "preview",
                 "model": model,
                 "record_id": record_id,
-                "approval": {**canonical, "token": token},
+                "approval": {**canonical, **approval_token_fields(token)},
                 "warnings": [
                     "Preview only. Re-call chatter_post with the returned approval "
                     "and confirm=true to actually post."
                 ],
             }
 
-        provided_token = str(approval.get("token", ""))
+        provided_token = approval_token_from(approval)
         if provided_token != token:
             raise ValueError(
-                "Approval token does not match the chatter payload — re-run preview."
+                "Approval token does not match the chatter payload — re-run preview "
+                "and pass the returned approval object back unchanged. If a gateway "
+                "redacts the `token` field, the `approval_id` field carries the same "
+                "value and is accepted in its place."
             )
         if not confirm:
             raise ValueError(

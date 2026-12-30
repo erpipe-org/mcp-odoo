@@ -108,10 +108,39 @@ def canonical_json(value: Any) -> str:
     return json.dumps(normalized, sort_keys=True, separators=(",", ":"), default=str)
 
 
+APPROVAL_TOKEN_PREFIX = "odoo-write:"
+APPROVAL_ID_KEY = "approval_id"
+
+
 def build_approval_token(payload: dict[str, Any]) -> str:
     """Build a deterministic approval token for a canonical write preview."""
     digest = hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
-    return f"odoo-write:{digest[:32]}"
+    return f"{APPROVAL_TOKEN_PREFIX}{digest[:32]}"
+
+
+def approval_token_fields(token: str) -> dict[str, str]:
+    """Approval-token keys to embed in a preview's ``approval`` object.
+
+    The token is a digest of the canonical payload, not a credential, but
+    gateways and connector wrappers that scrub secret-looking keys commonly
+    redact a field named ``token``. The same value is therefore also emitted
+    as ``approval_id`` so the approval survives such a round trip.
+    """
+    return {"token": token, APPROVAL_ID_KEY: token}
+
+
+def approval_token_from(approval: dict[str, Any]) -> str:
+    """Read the approval token a caller sent back.
+
+    ``token`` wins when it is intact. When it is missing or no longer looks
+    like an approval token (e.g. replaced by a redaction placeholder), fall
+    back to ``approval_id``. The result is still compared against the
+    server-computed token, so this never weakens the approval gate.
+    """
+    token = str(approval.get("token") or "")
+    if token.startswith(APPROVAL_TOKEN_PREFIX):
+        return token
+    return str(approval.get(APPROVAL_ID_KEY) or "") or token
 
 
 MAX_WRITE_BATCH_SIZE = 100
@@ -243,7 +272,7 @@ def build_write_preview_report(
         "tool": "preview_write",
         "model": model,
         "operation": normalized_operation,
-        "approval": {**canonical_payload, "token": approval_token},
+        "approval": {**canonical_payload, **approval_token_fields(approval_token)},
         "execute_method": _write_execute_method_args(canonical_payload),
         "issues": issues,
         "warnings": [
@@ -261,7 +290,7 @@ def build_write_preview_report(
 
 def verify_write_approval(approval: dict[str, Any]) -> tuple[bool, str]:
     """Verify a write approval token against the canonical payload."""
-    token = str(approval.get("token", ""))
+    token = approval_token_from(approval)
     payload = {
         "model": approval.get("model"),
         "operation": approval.get("operation"),

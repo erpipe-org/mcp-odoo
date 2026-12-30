@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 
 from .odoo_client import OdooClient
 from .schema_cache import _build_schema_cache
-from .agent_tools import select_smart_fields
+from .agent_tools import approval_token_from, select_smart_fields
 from .tool_helpers import (
     max_smart_fields,
     normalize_domain_input,
@@ -306,7 +306,7 @@ def register_write_approval(
     approval = report.get("approval")
     if not report.get("success") or not isinstance(approval, dict):
         return False
-    token = str(approval.get("token", ""))
+    token = approval_token_from(approval)
     if not token:
         return False
     now = time.time()
@@ -329,7 +329,7 @@ def require_validated_write_approval(
     app_context: AppContext, approval: Dict[str, Any]
 ) -> Dict[str, Any] | None:
     """Return a server-side validation record or None when it is missing/expired."""
-    token = str(approval.get("token", ""))
+    token = approval_token_from(approval)
     record = app_context.write_approvals.get(token)
     if record is None:
         return None

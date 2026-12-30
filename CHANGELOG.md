@@ -6,6 +6,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Approval objects from `preview_write`, `validate_write`, and `chatter_post`
+  now carry the approval token under `approval_id` as well as `token`, and the
+  confirmation step accepts `approval_id` when `token` is missing or was
+  replaced by a redaction placeholder. Gateways and connector wrappers that
+  scrub fields named `token` previously made every gated write and chatter
+  post fail with a token mismatch. The value is a digest of the payload, not a
+  credential, and is still checked against the server-computed token.
 - `chatter_post` and `execute_method` calls to `message_post` now send
   `body_is_html=True` on Odoo 17+, so HTML formatting renders in chatter/log
   notes instead of appearing as escaped literal tags. Odoo 16 and earlier

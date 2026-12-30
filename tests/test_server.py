@@ -930,6 +930,68 @@ def test_execute_approved_write_runs_only_after_all_gates(monkeypatch):
     ]
 
 
+def test_execute_approved_write_accepts_approval_id_when_token_is_redacted(
+    monkeypatch,
+):
+    server = importlib.import_module("odoo_mcp.server")
+
+    class FakeClient:
+        def get_model_fields(self, model):
+            return {"name": {"type": "char", "readonly": False}}
+
+        def execute_method(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return True
+
+    calls = []
+    ctx = FakeCtx(FakeClient())
+    validation = server.validate_write(
+        ctx, "res.partner", "write", values={"name": "Ada"}, record_ids=[7]
+    )
+    approval = validation["approval"]
+    assert approval["approval_id"] == approval["token"]
+    monkeypatch.setenv("ODOO_MCP_ENABLE_WRITES", "1")
+
+    # A gateway that scrubs secret-looking keys replaces or drops ``token``.
+    redacted = {**approval, "token": "[REDACTED]"}
+    assert server.execute_approved_write(ctx, redacted, confirm=True)["success"] is True
+
+    validation = server.validate_write(
+        ctx, "res.partner", "write", values={"name": "Ada"}, record_ids=[7]
+    )
+    dropped = {k: v for k, v in validation["approval"].items() if k != "token"}
+    assert server.execute_approved_write(ctx, dropped, confirm=True)["success"] is True
+    assert len(calls) == 2
+
+
+def test_execute_approved_write_rejects_wrong_approval_id(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+
+    class FakeClient:
+        def get_model_fields(self, model):
+            return {"name": {"type": "char", "readonly": False}}
+
+        def execute_method(self, *args, **kwargs):
+            raise AssertionError("must not execute")
+
+    ctx = FakeCtx(FakeClient())
+    validation = server.validate_write(
+        ctx, "res.partner", "write", values={"name": "Ada"}, record_ids=[7]
+    )
+    monkeypatch.setenv("ODOO_MCP_ENABLE_WRITES", "1")
+    forged = {
+        **validation["approval"],
+        "token": "[REDACTED]",
+        "approval_id": "odoo-write:" + "0" * 32,
+    }
+    result = server.execute_approved_write(ctx, forged, confirm=True)
+    assert result["success"] is False
+
+    # Changing the payload still invalidates an intact approval_id.
+    tampered = {**validation["approval"], "token": "[REDACTED]", "record_ids": [8]}
+    assert server.execute_approved_write(ctx, tampered, confirm=True)["success"] is False
+
+
 def test_schema_catalog_caches_and_business_pack_uses_live_metadata():
     server = importlib.import_module("odoo_mcp.server")
 
@@ -2213,6 +2275,68 @@ def test_chatter_post_token_is_deterministic_for_same_payload(monkeypatch):
     a = server.chatter_post(ctx, model="res.partner", record_id=1, body="x")
     b = server.chatter_post(ctx, model="res.partner", record_id=1, body="x")
     assert a["approval"]["token"] == b["approval"]["token"]
+
+
+def test_chatter_post_accepts_approval_id_when_token_is_redacted(monkeypatch):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.delenv("MCP_CHATTER_DIRECT", raising=False)
+    client = _ChatterClient()
+    ctx = FakeCtx(client)
+
+    preview = server.chatter_post(ctx, model="res.partner", record_id=1, body="x")
+    approval = preview["approval"]
+    assert approval["approval_id"] == approval["token"]
+
+    for sent in (
+        {**approval, "token": "[REDACTED]"},
+        {k: v for k, v in approval.items() if k != "token"},
+    ):
+        result = server.chatter_post(
+            ctx,
+            model="res.partner",
+            record_id=1,
+            body="x",
+            approval=sent,
+            confirm=True,
+        )
+        assert result["success"] is True, result
+    assert len(client.calls) == 2
+
+
+def test_chatter_post_rejects_redacted_token_without_matching_approval_id(
+    monkeypatch,
+):
+    server = importlib.import_module("odoo_mcp.server")
+    monkeypatch.delenv("MCP_CHATTER_DIRECT", raising=False)
+    client = _ChatterClient()
+    ctx = FakeCtx(client)
+
+    preview = server.chatter_post(ctx, model="res.partner", record_id=1, body="x")
+    for sent in (
+        {"token": "[REDACTED]"},
+        {**preview["approval"], "token": "***", "approval_id": "odoo-write:nope"},
+    ):
+        result = server.chatter_post(
+            ctx,
+            model="res.partner",
+            record_id=1,
+            body="x",
+            approval=sent,
+            confirm=True,
+        )
+        assert result["success"] is False
+        assert "approval_id" in result["error"]
+    # A different body must not be postable with the old approval.
+    result = server.chatter_post(
+        ctx,
+        model="res.partner",
+        record_id=1,
+        body="different",
+        approval={**preview["approval"], "token": "[REDACTED]"},
+        confirm=True,
+    )
+    assert result["success"] is False
+    assert client.calls == []
 
 
 def test_chatter_post_propagates_execute_method_failure(monkeypatch):
